@@ -116,7 +116,10 @@ export RUSTUP_TOOLCHAIN
 
 # Validate and select the trusted Rust toolchain before preflight probes Cargo.  A checkout-controlled
 # rust-toolchain.toml must never get to choose the first Cargo executable we run.
-[ -n "${RCC_LOCKED:-}" ] || preflight || exit 3
+# flock re-execs the script above, before this point. Probe installed tools once in
+# the active run, from the empty directory so Cargo reads no checkout configuration.
+# The gate wrappers add project-specific arguments to cargo-deny/audit.
+( cd "$SANDBOX_NEUTRAL" && unset -f cargo elan && preflight ) || exit 3
 
 # --- environment witness ---
 # No "| head" here: under pipefail a closed pipe (SIGPIPE) would abort the whole run before any gate (found 2026-11-17).
