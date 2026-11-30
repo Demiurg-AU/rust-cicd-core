@@ -37,14 +37,14 @@ PARTIAL, GAP, OWNER (needs an owner decision or setting this repository cannot s
 | BR-04.01 release change log | MET | [CHANGELOG.md](../CHANGELOG.md) (added 2026-11-30); release notes carry the verification command only |
 | BR-05.01 standardised dependency tooling | MET | Cargo, `--locked`; cargo-deny, cargo-audit, cargo-vet |
 | BR-06.01 signed releases or signed manifest | MET | Sigstore provenance and SBOM attestations, `SHA256SUMS`; [verify-release.md](verify-release.md) |
-| DO-06.01 dependency selection and tracking | PARTIAL | `deny.toml`, `supply-chain/` and S2a–S2c exist; no prose policy for choosing dependencies |
+| DO-06.01 dependency selection and tracking | MET | [POLICIES.md](POLICIES.md) backed by `deny.toml`, `supply-chain/`, S2a–S2c |
 | DO-07.01 build instructions | MET | QUICKSTART step 1 (tools, versions, checksums) |
 | GV-01.01 / 01.02 members with access, roles | MET | [MAINTAINERS.md](../MAINTAINERS.md) |
 | GV-03.02 requirements for contributions | MET | [CONTRIBUTING.md](../CONTRIBUTING.md) |
 | LE-01.01 contributors assert authorisation on every commit (DCO) | GAP / OWNER | no sign-off required |
 | QA-03.01 status checks pass before merge | MET | 9 required checks, strict up-to-date |
 | QA-06.01 automated tests before acceptance | MET | required checks run tests, mutation testing, canaries |
-| SA-01.01 design documentation | PARTIAL | ROADMAP, threat model, k1 and verify-release docs; no single architecture page of actors and actions |
+| SA-01.01 design documentation | MET | [ARCHITECTURE.md](ARCHITECTURE.md): actors, actions, trust boundaries |
 | SA-02.01 external interfaces of released assets | PARTIAL | the binary is a demo; the real interface (`pilot.sh`, `check-crate.yml` inputs) is in QUICKSTART |
 | SA-03.01 security assessment | MET | `threat-model.tsv` (35 rows), owner decisions in #63 |
 | VM-01.01 CVD policy with timeframe | MET | SECURITY.md (7 / 14 / 30–90 days) |
@@ -58,9 +58,9 @@ PARTIAL, GAP, OWNER (needs an owner decision or setting this repository cannot s
 | AC-04.02 least privilege per job | MET | per-job `permissions`; the SARIF upload is a separate job with `security-events: write` |
 | BR-01.04 trusted collaborator input validated | MET | K1 signature binds repo, PR, head, base, policy, expiry, nonce |
 | BR-02.02 assets tied to the release id | PARTIAL | attestations bind assets to the tag; asset names carry no version |
-| BR-07.02 secrets policy | GAP | no written policy (the workflows use no repository secrets) |
+| BR-07.02 secrets policy | MET | [POLICIES.md](POLICIES.md) (the workflows use no repository secrets) |
 | DO-03.01 / 03.02 verify integrity and author identity | MET | [verify-release.md](verify-release.md): digest, provenance, signer workflow, tag |
-| DO-04.01 / 05.01 support scope and end of security updates | PARTIAL | SECURITY.md: "only `main` is supported"; nothing per release |
+| DO-04.01 / 05.01 support scope and end of security updates | MET | SECURITY.md, [POLICIES.md](POLICIES.md): only `main`, no backports |
 | GV-04.01 review before escalated permissions | GAP / OWNER | no written policy |
 | QA-02.02 SBOM with compiled assets | MET | CycloneDX SBOM attested with every release |
 | QA-04.02 subprojects as strict | N/A | one repository |
@@ -69,16 +69,15 @@ PARTIAL, GAP, OWNER (needs an owner decision or setting this repository cannot s
 | QA-07.01 non-author human approval | GAP / OWNER | one maintainer; accepted (SLSA-B, #63) |
 | SA-03.02 threat model and attack surface | MET | `threat-model.tsv`, canaries per threat |
 | VM-04.02 VEX for non-affecting vulnerabilities | GAP | none |
-| VM-05.01 / 05.02 SCA remediation threshold, before release | PARTIAL | cargo-deny / audit / vet block every PR (S2a–S2c); no written threshold policy |
+| VM-05.01 / 05.02 SCA remediation threshold, before release | MET | [POLICIES.md](POLICIES.md): zero known advisories, enforced by S2a/S2b on every PR and release |
 | VM-05.03 changes blocked on vulnerable or malicious dependencies | MET | S2a advisories, S2c cargo-vet, required |
-| VM-06.01 SAST remediation threshold | PARTIAL | clippy with denied lints and CodeQL run; no written threshold |
+| VM-06.01 SAST remediation threshold | PARTIAL | clippy findings block (written in [POLICIES.md](POLICIES.md)); CodeQL threshold proposed, owner to confirm |
 | VM-06.02 changes blocked on security weaknesses | PARTIAL | clippy and panic lints block (required); CodeQL runs but is not a required check |
 
 ## Open items from this mapping
 
-Documentation (no owner decision needed): defect-report issue template (DO-02.01), dependency-selection policy
-(DO-06.01), one architecture page (SA-01.01), written SCA/SAST thresholds (VM-05.01/02, VM-06.01), secrets policy
-(BR-07.02), per-release support statement (DO-04/05).
+Done 2026-11-30: [ARCHITECTURE.md](ARCHITECTURE.md), [POLICIES.md](POLICIES.md) (DO-04/05/06, SA-01, BR-07.02, VM-05).
+Still open: a defect-report issue template (DO-02.01; it lives under `.github/`, a pipeline path, so it needs K1).
 
-Owner decisions: DCO sign-off (LE-01.01), review before permission escalation (GV-04.01), CodeQL as a required check
+Owner decisions: CodeQL remediation threshold (VM-06.01, proposed in POLICIES.md), DCO sign-off (LE-01.01), review before permission escalation (GV-04.01), CodeQL as a required check
 (VM-06.02), `LICENSE` file naming (LE-03), VEX publishing (VM-04.02), MFA and default collaborator permissions (AC-01/02).
