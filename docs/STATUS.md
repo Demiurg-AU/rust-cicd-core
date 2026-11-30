@@ -28,12 +28,13 @@ Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary an
 
 ## Open (work)
 
-1. Release version gate (C111) and main at 0.3.2: PR `fix/release-version-gate`.
+1. Release version gate (C111) and main at 0.3.2: PR [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
 2. #82: a mutant's verdict can depend on unseeded random tests (humantime `date.rs:311:16`, caught in about 69 % of runs).
 3. Sandbox keeps the parent of `GITHUB_WORKSPACE` visible; on a self-hosted runner with another layout a decoy socket is
-   reachable. GitHub-hosted runners are not affected.
-4. Mutation testing on PRs runs on the whole crate; `cargo-mutants --in-diff` is not used yet.
-5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON.
+   reachable. GitHub-hosted runners are not affected. Fix (C112) in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
+4. Mutation testing on PRs runs on the whole crate. Plain `cargo-mutants --in-diff` was tested and rejected: it lets a
+   test-deleting PR (E-1 R4) pass ([E-9](experiments/in-diff.md)).
+5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON. Added in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
 6. The detection rate rests on 9 seeded regressions; a larger corpus is needed for a tighter bound.
 7. OSPS Baseline mapped ([osps-baseline.md](osps-baseline.md)): open documentation items and owner decisions listed there.
 
@@ -50,4 +51,5 @@ cannot see (CODE-1), the same VM runs code and judge (CI-9), fuzzing as a time-b
 
 ## Next step
 
-Merge the release version gate, then #82, then `--in-diff` for PRs, measured against the full run.
+Merge #93 (release version gate, sandbox scope, SARIF/JSON), then the owner's decision on #82, then a larger seeded
+regression corpus.
