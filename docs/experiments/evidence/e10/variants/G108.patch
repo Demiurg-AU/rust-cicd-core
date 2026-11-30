@@ -1,0 +1,13 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:48.000159612 +0000
+@@ -107,8 +107,8 @@
+         9 => (243, 30),
+         10 => (273, 31),
+         11 => (304, 30),
+-        12 => (334, 31),
+-        _ => return Err(Error::OutOfRange),
++        12 => return Err(Error::OutOfRange),
++        _ => (334, 31),
+     };
+     if day > mdays || day == 0 {
+         return Err(Error::OutOfRange);

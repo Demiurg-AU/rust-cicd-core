@@ -1,0 +1,13 @@
+--- a/src/duration.rs	2026-11-30 19:12:46.752378913 +0000
++++ b/src/duration.rs	2026-11-30 19:15:12.563440885 +0000
+@@ -329,8 +329,8 @@
+             "seconds" | "second" | "secs" | "sec" | "s" => Ok(Self::Second),
+             "minutes" | "minute" | "min" | "mins" | "m" => Ok(Self::Minute),
+             "hours" | "hour" | "hr" | "hrs" | "h" => Ok(Self::Hour),
+-            "days" | "day" | "d" => Ok(Self::Day),
+-            "weeks" | "week" | "wk" | "wks" | "w" => Ok(Self::Week),
++            "days" | "day" | "d" => Ok(Self::Week),
++            "weeks" | "week" | "wk" | "wks" | "w" => Ok(Self::Day),
+             "months" | "month" | "M" => Ok(Self::Month),
+             "years" | "year" | "yr" | "yrs" | "y" => Ok(Self::Year),
+             _ => Err(()),

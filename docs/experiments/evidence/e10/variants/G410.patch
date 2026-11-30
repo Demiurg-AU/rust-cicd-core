@@ -1,0 +1,11 @@
+--- a/src/duration.rs	2026-11-30 19:12:46.752378913 +0000
++++ b/src/duration.rs	2026-11-30 19:15:19.849350207 +0000
+@@ -281,7 +281,7 @@
+                 Unit::Nanosecond => return Err(Error::NumberOverflow),
+                 Unit::Microsecond => (0, div(mul(n, 1000)?, d)?),
+                 Unit::Millisecond => (0, div(mul(n, 1_000_000)?, d)?),
+-                Unit::Second => (0, div(mul(n, 1_000_000_000)?, d)?),
++                Unit::Second => (1, div(mul(n, 1_000_000_000)?, d)?),
+                 Unit::Minute => (0, div(mul(n, 60_000_000_000)?, d)?),
+                 Unit::Hour => (div(mul(n, 3600)?, d)?, 0),
+                 Unit::Day => (div(mul(n, 86400)?, d)?, 0),
