@@ -8,14 +8,14 @@ $ RUSTUP_TOOLCHAIN=1.100.1 cargo test --locked --offline
    Compiling powerfmt v0.2.1
    Compiling time-core v0.1.9
    Compiling bencher v0.1.5
-   Compiling humantime v2.4.0 (/home/adminwslconfig/workspace/rcc-rust-11001/humantime)
+   Compiling humantime v2.4.0 ($W/humantime)
    Compiling time v0.3.55
    Compiling rand_core v0.9.5
    Compiling ppv-lite86 v0.2.21
    Compiling rand_chacha v0.9.0
    Compiling rand v0.9.5
     Finished `test` profile [unoptimized + debuginfo] target(s) in 3.37s
-     Running unittests src/lib.rs (/home/adminwslconfig/workspace/rcc-rust-11001/target-1.100.1/debug/build/humantime/b48fe5155d9ff1ec/out/humantime-b48fe5155d9ff1ec)
+     Running unittests src/lib.rs ($W/target-1.100.1/debug/build/humantime/b48fe5155d9ff1ec/out/humantime-b48fe5155d9ff1ec)
 
 running 38 tests
 test date::test::big_day - should panic ... ok
@@ -59,7 +59,7 @@ test date::test::random_wide_range ... ok
 
 test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
 
-     Running tests/behavior.rs (/home/adminwslconfig/workspace/rcc-rust-11001/target-1.100.1/debug/build/humantime/8112521b6e2100d5/out/behavior-8112521b6e2100d5)
+     Running tests/behavior.rs ($W/target-1.100.1/debug/build/humantime/8112521b6e2100d5/out/behavior-8112521b6e2100d5)
 
 running 12 tests
 test duration_wrapper ... ok

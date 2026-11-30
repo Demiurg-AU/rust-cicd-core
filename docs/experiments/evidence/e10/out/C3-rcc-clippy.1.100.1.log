@@ -1,3 +1,3 @@
 $ RUSTUP_TOOLCHAIN=1.100.1 cargo clippy --locked --offline --all-targets -- -D warnings
-    Checking rust-cicd-core v0.3.0 (/home/adminwslconfig/workspace/rcc-rust-11001/src)
+    Checking rust-cicd-core v0.3.0 ($W/src)
     Finished `dev` profile [unoptimized + debuginfo] target(s) in 0.06s

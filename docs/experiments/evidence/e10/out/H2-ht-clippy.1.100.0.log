@@ -6,7 +6,7 @@ $ RUSTUP_TOOLCHAIN=1.100.0 cargo clippy --locked --offline --all-targets
     Checking time-core v0.1.9
     Checking deranged v0.5.9
     Checking bencher v0.1.5
-    Checking humantime v2.4.0 (/home/adminwslconfig/workspace/rcc-rust-11001/humantime)
+    Checking humantime v2.4.0 ($W/humantime)
     Checking zerocopy v0.8.64
     Checking getrandom v0.3.4
     Checking time v0.3.55

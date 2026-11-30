@@ -1,4 +1,4 @@
-$ RUSTUP_TOOLCHAIN=1.100.0 rustc --edition 2021 --crate-type lib --out-dir /home/adminwslconfig/workspace/rcc-rust-11001/target-1.100.0/repro repro-166229.rs
+$ RUSTUP_TOOLCHAIN=1.100.0 rustc --edition 2021 --crate-type lib --out-dir $W/target-1.100.0/repro repro-166229.rs
 error[E0277]: `<<I as IvarType>::Type as InnerIvarType>::Output` is not an iterator
   --> repro-166229.rs:39:5
    |
