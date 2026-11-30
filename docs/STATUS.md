@@ -35,7 +35,7 @@ Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary an
 4. Mutation testing on PRs runs on the whole crate; `cargo-mutants --in-diff` is not used yet.
 5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON.
 6. The detection rate rests on 9 seeded regressions; a larger corpus is needed for a tighter bound.
-7. No mapping to the OpenSSF OSPS Baseline yet.
+7. OSPS Baseline mapped ([osps-baseline.md](osps-baseline.md)): open documentation items and owner decisions listed there.
 
 ## Accepted residual risks
 
@@ -44,6 +44,7 @@ cannot see (CODE-1), the same VM runs code and judge (CI-9), fuzzing as a time-b
 
 ## Owner actions pending
 
+- Decisions listed in [osps-baseline.md](osps-baseline.md) (DCO, CodeQL as a required check, `LICENSE` naming, VEX, MFA).
 - Add the erratum to the v0.3.1 release notes (release edits are refused from agent sessions).
 - K1 signatures on pipeline PRs as they become ready.
 
