@@ -29,7 +29,7 @@ preflight() {
   fi
   echo "PREFLIGHT ok"
 }
-# one run per user at a time: the socket canaries (C31, C97, C107, C108, C109) open decoy sockets outside /tmp, and a
+# one run per user at a time: the socket canaries (C31, C97, C107, C108, C109, C112) open decoy sockets outside /tmp, and a
 # concurrent run's decoy is a socket the jail can reach - two runs side by side failed C108 on a good crate (2026-11-27)
 # The lock is held by flock(1) itself (-o: the script and its children never get the descriptor, so a stray child
 # cannot keep it after the run). RCC_LOCKED marks the re-executed script.
@@ -930,6 +930,12 @@ PFB="$WORK/preflight-bin"; mkdir -p "$PFB"
 for t in git python3 bwrap cargo rustc elan; do printf '#!/bin/sh\nexit 0\n' > "$PFB/$t"; chmod +x "$PFB/$t"; done
 run C110 canary-preflight-names-missing-tool fail '^PREFLIGHT missing: ssh-keygen \(package openssh-client\)$' "$ROOT" \
   env PATH="$PFB" REQUIRE_LEAN=1 /bin/bash -c "unset -f cargo elan; $(declare -f preflight); preflight"
+# C112: a sibling of the Actions checkout ($GITHUB_WORKSPACE/../x) is not the job's input; sandbox() kept the whole
+# parent visible, so a socket created there after discovery was reachable (self-hosted layouts put RUNNER_TEMP there)
+C112D="$(mktemp -d "${HOME:-/tmp}/.rcc-c112.XXXXXX")"; mkdir -p "$C112D/ws/proj" "$C112D/ws/sibling"; sig_volatile '<c112-dir>' "$C112D"
+run C112 canary-sandbox-hides-workspace-siblings fail '^SANDBOX no socket or network reachable' "$ROOT" \
+  env GITHUB_WORKSPACE="$C112D/ws/proj" bash -c '. "$1/sandbox.sh"; SANDBOX_SOCKS="$(sandbox_sockets)"; cd "$GITHUB_WORKSPACE" && sandbox_probe_sockets "$2"' _ "$SD" "$C112D/ws/sibling"
+rm -rf "${C112D:?}"
 # C34: a writable path that is (or passes through) a symlink - e.g. a committed fuzz/artifacts/<t> -> $RUNNER_TEMP -
 # would re-mount the link's target writable; the jail must refuse to start.
 mkdir "$HOST/c34-target"; mkdir "$CAN/c34"; ln -s "$HOST/c34-target" "$CAN/c34/artifacts"
@@ -1865,7 +1871,7 @@ echo "PROGRESS=$OK/$TOTAL" | tee "$EV/summary.txt"
 echo "evidence=$EV" | tee -a "$EV/summary.txt"
 echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..111} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..112} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..111} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..112} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi

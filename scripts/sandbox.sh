@@ -51,9 +51,11 @@ sandbox() {
     args+=(--tmpfs "$HOME")
     for p in .cargo .rustup .elan .kani; do [ -e "$HOME/$p" ] && args+=(--ro-bind "$HOME/$p" "$HOME/$p"); done
     # what the command needs to read comes back read-only: the project it runs in (git top level of the cwd),
-    # the Actions work dir (checkout + RUNNER_TEMP toolchains), the run's WORK and any $SANDBOX_RO path
+    # the Actions checkout ($GITHUB_WORKSPACE itself, not its parent: a sibling of the checkout is not the job's input,
+    # and on a self-hosted layout RUNNER_TEMP decoys sat there, C112), the run's WORK and any $SANDBOX_RO path;
+    # linked toolchains in RUNNER_TEMP come back below
     local top; top="$(git -C "$cwd" rev-parse --show-toplevel 2>/dev/null || echo "$cwd")"
-    for p in "$top" "$cwd" ${GITHUB_WORKSPACE:+"$(dirname "$GITHUB_WORKSPACE")"}; do
+    for p in "$top" "$cwd" ${GITHUB_WORKSPACE:+"$GITHUB_WORKSPACE"}; do
       [[ "$p/" == "$HOME/"* && -e "$p" ]] && args+=(--ro-bind "$p" "$p")
     done
   fi
