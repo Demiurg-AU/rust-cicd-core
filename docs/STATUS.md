@@ -23,7 +23,7 @@ Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary an
 | Merged only with 9 required checks from GitHub Actions, no bypass actor | ruleset snapshot + T3 |
 | Pipeline changes merged only with the owner's K1 signature | live BLOCK/ACCEPT on #59, every pipeline PR since |
 | On the crate: fmt, clippy, panic lints, no `unsafe`, release-mode tests, mutation testing, deny/audit/vet, jailed builds | 153 checks, 110 canaries (main) |
-| Catches regressions plain `fmt + clippy + test` misses | E-1: 9 of 9 seeded vs 3 of 9 (95 % lower bound for 9/9 is only about 70 %) |
+| Catches regressions plain `fmt + clippy + test` misses | E-1: 9 of 9 seeded classes the minimal CI misses 6 of (test removal, panic path, `unsafe`, forks, dependencies). E-11: on 60 generated behaviour changes, 57 vs 58 for the minimal CI, none caught only by the template; the one it missed is fixed in #93 ([E-11](experiments/regression-corpus.md)) |
 | Releases reproducible and attested | build = rebuild digest, SLSA provenance, SBOM, consumer refusals |
 
 ## Open (work)
@@ -35,7 +35,8 @@ Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary an
 4. Mutation testing on PRs runs on the whole crate. Plain `cargo-mutants --in-diff` was tested and rejected: it lets a
    test-deleting PR (E-1 R4) pass ([E-9](experiments/in-diff.md)).
 5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON. Added in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
-6. The detection rate rests on 9 seeded regressions; a larger corpus is needed for a tighter bound.
+6. E-11 (60 generated regressions): no extra catches over the minimal CI for constant/arm changes; June 31 and
+   September 31 slip past both (humantime has no 30-day-month test; cargo-mutants does not mutate literals).
 7. OSPS Baseline mapped ([osps-baseline.md](osps-baseline.md)): open documentation items and owner decisions listed there.
 
 ## Accepted residual risks

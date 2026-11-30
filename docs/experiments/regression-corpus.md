@@ -52,3 +52,36 @@ lower bound above 90 % if the template catches everything.
 
 Decision rule fixed now: the detection claim in STATUS.md and the README is replaced by this experiment's numbers
 whatever they are, including if the template catches no more than the baseline.
+
+## Results (run 2026-11-30, template `258f4f6`, Rust 1.100.0, clean Quick Start user)
+
+Sample: 72 candidates drawn, 60 kept (oracle DIFF), 5 equivalent, 7 not compiling ([`oracle.tsv`](evidence/e11/oracle.tsv)).
+By operator: integer +1: 29, integer −1: 25, swapped match arms: 6. No `arith-family` swap compiled, no guard drop
+was drawn, the generator found no `a - b` site. Runs: [`results.tsv`](evidence/e11/results.tsv).
+
+| | Caught | Rate | 95 % Wilson |
+|---|---|---|---|
+| Controls (unmodified crate, 3 runs) | 0 false blocks, baseline and template | — | — |
+| Baseline (`fmt + clippy + test --all-targets`) | 58 / 60 | 96.7 % | 88.6–99.1 % |
+| Template stage 3a | 57 / 60 | 95.0 % | 86.3–98.3 % |
+
+- **Template only: none.** First failing template gate: S1f (release tests) 52, S1b (clippy) 5. Every variant the
+  template caught, the baseline caught by the same tests or the same lint.
+- **Baseline only: G187** (`to_digit(10)` → `to_digit(9)` in the fraction parser of `parse_rfc3339`). No humantime test
+  parses a fraction with a 9; the bench `benches/datetime_parse.rs:28` does, and `cargo test --all-targets` runs it.
+  The template's S1f built only the default targets and passed `-q`, which a `harness = false` bench takes as a name
+  filter (0 benches run). **This falsifies the registered expectation** "the template catches at least every variant
+  the baseline catches". Fixed in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93): S1f builds all targets
+  and runs benches without arguments, canary C113.
+- **Both missed: G064, G085** (`6 => (151, 30)` → `31`, `9 => (243, 30)` → `31`): June 31 and September 31 are
+  accepted. No humantime test checks the length of a 30-day month, and S1d cannot see it: cargo-mutants does not
+  mutate integer literals. These are findings for the crate's tests, not detectable by any template gate today.
+- Cost: template median 90 s (83–189 s) per variant; baseline median 1 s with a warm shared `target/` (not comparable;
+  the registered fresh-`target/` condition was not kept for the baseline).
+
+## Conclusion
+
+On behaviour-changing regressions of this kind (constant off-by-one, swapped arms) in a crate with a strong test suite,
+the template catches no more than the minimal CI; before the C113 fix it caught one fewer. The template's added value
+measured so far lies in other classes (E-1: test removal, panic paths, `unsafe`, judge forks, dependency policy), which
+this generator does not produce. STATUS.md now states both results.
