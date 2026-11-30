@@ -1,0 +1,90 @@
+$ RUSTUP_TOOLCHAIN=1.100.0 cargo test --locked --offline
+   Compiling libc v0.2.191
+   Compiling getrandom v0.3.4
+   Compiling zerocopy v0.8.64
+   Compiling cfg-if v1.0.5
+   Compiling deranged v0.5.9
+   Compiling num-conv v0.2.2
+   Compiling powerfmt v0.2.1
+   Compiling time-core v0.1.9
+   Compiling bencher v0.1.5
+   Compiling humantime v2.4.0 (/home/adminwslconfig/workspace/rcc-rust-11001/humantime)
+   Compiling time v0.3.55
+   Compiling rand_core v0.9.5
+   Compiling ppv-lite86 v0.2.21
+   Compiling rand_chacha v0.9.0
+   Compiling rand v0.9.5
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.65s
+     Running unittests src/lib.rs (/home/adminwslconfig/workspace/rcc-rust-11001/target-1.100.0/debug/build/humantime/3e8db947d5c5358f/out/humantime-3e8db947d5c5358f)
+
+running 38 tests
+test date::test::big_day2 - should panic ... ok
+test date::test::big_hour - should panic ... ok
+test date::test::big_minute - should panic ... ok
+test date::test::big_second - should panic ... ok
+test date::test::big_month - should panic ... ok
+test date::test::big_day - should panic ... ok
+test date::test::break_data ... ok
+test date::test::leap_second ... ok
+test date::test::milliseconds ... ok
+test date::test::parse_offset_00 ... ok
+test date::test::smoke_tests_format ... ok
+test date::test::smoke_tests_format_micros ... ok
+test date::test::smoke_tests_format_millis ... ok
+test date::test::smoke_tests_format_nanos ... ok
+test date::test::smoke_tests_parse ... ok
+test date::test::upper_bound ... ok
+test date::test::weak_parse_offset_00 ... ok
+test date::test::weak_smoke_tests ... ok
+test date::test::zero_day - should panic ... ok
+test date::test::zero_month - should panic ... ok
+test duration::test::allow_0_with_no_unit ... ok
+test duration::test::test_combo ... ok
+test duration::test::test_error_cases ... ok
+test duration::test::test_format_micros ... ok
+test duration::test::test_fractional_bad_input ... ok
+test duration::test::test_fractional_combined ... ok
+test duration::test::test_nice_error_message ... ok
+test duration::test::test_fractional_units ... ok
+test duration::test::test_overlow ... ok
+test duration::test::test_units ... ok
+test date::test::first_731_days ... ok
+test date::test::the_731_consecutive_days ... ok
+test date::test::random_past ... ok
+test duration::test::random_second ... ok
+test duration::test::random_any ... ok
+test duration::test::all_86400_seconds ... ok
+test date::test::all_86400_seconds ... ok
+test date::test::random_wide_range ... ok
+
+test result: ok. 38 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.33s
+
+     Running tests/behavior.rs (/home/adminwslconfig/workspace/rcc-rust-11001/target-1.100.0/debug/build/humantime/c22a6292c0048ed5/out/behavior-c22a6292c0048ed5)
+
+running 12 tests
+test duration_wrapper ... ok
+test format_before_epoch_is_an_error_not_a_panic ... ok
+test format_last_representable_second ... ok
+test format_calendar_boundaries ... ok
+test february_29_only_in_leap_years ... ok
+test formatted_duration_get_ref ... ok
+test plural_only_above_one ... ok
+test timestamp_error_messages ... ok
+test timestamp_wrapper ... ok
+test trailing_text_after_zone ... ok
+test week_month_year_lengths ... ok
+test whitespace_inside_a_fraction ... ok
+
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests humantime
+
+running 5 tests
+test src/wrapper.rs - wrapper::Duration (line 18) ... ok
+test src/duration.rs - duration::parse_duration (line 359) ... ok
+test src/wrapper.rs - wrapper::Duration::new (line 52) ... ok
+test src/wrapper.rs - wrapper::Timestamp (line 39) ... ok
+test src/duration.rs - duration::format_duration (line 386) ... ok
+
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+
