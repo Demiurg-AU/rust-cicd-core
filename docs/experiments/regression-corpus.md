@@ -1,4 +1,4 @@
-# Experiment E-10: a generated regression corpus with an independent oracle
+# Experiment E-11: a generated regression corpus with an independent oracle
 
 Pre-registered 2026-11-30 before any run (this file's commit time is the registration time). Replaces the 9-variant
 sample of E-1 as the basis for the detection claim in STATUS.md ("95 % lower bound for 9/9 is only about 70 %").
@@ -17,7 +17,7 @@ lower bound above 90 % if the template catches everything.
 
 ## Design
 
-1. **Generator** (`docs/experiments/evidence/e10/gen.py`, committed before the runs): edits that cargo-mutants does not
+1. **Generator** (`docs/experiments/evidence/e11/gen.py`, committed before the runs): edits that cargo-mutants does not
    make, applied one per variant to `src/` of humantime `76af473`:
    - integer literal ±1 (`60` → `61`, `3600` → `3599`);
    - swap two adjacent `match` arms with different bodies;

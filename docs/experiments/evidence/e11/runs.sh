@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# E-10 runs: for every kept variant (variants/<id>.patch), the baseline and the template stage 3a, as the clean
+# E-11 runs: for every kept variant (variants/<id>.patch), the baseline and the template stage 3a, as the clean
 # Quick Start user. Resumable: a variant with a line in results.tsv is skipped.
 #   runs.sh <e10 dir> <rust-cicd-core checkout (template)> [control-runs=3]
 set -uo pipefail

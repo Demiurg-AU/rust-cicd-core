@@ -1,4 +1,4 @@
-//! E-10 differential oracle: the original humantime and one variant on the same inputs.
+//! E-11 differential oracle: the original humantime and one variant on the same inputs.
 //! Prints `DIFF <api> <input> | <orig> | <var>` for the first difference and exits 1, or `EQUIVALENT <n>` and 0.
 //! Panics count as outputs ("PANIC"); release build with overflow checks so wrap-around shows up as a panic.
 use std::panic::{catch_unwind, AssertUnwindSafe};

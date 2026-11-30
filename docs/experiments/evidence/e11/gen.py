@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E-10 generator: enumerate one-edit regressions of humantime src/ that cargo-mutants does not make.
+"""E-11 generator: enumerate one-edit regressions of humantime src/ that cargo-mutants does not make.
 
 usage: gen.py <crate dir> <out.tsv>
 Writes one row per candidate: id, file, line, op, old line, new line (lines as Python repr; a removal spans

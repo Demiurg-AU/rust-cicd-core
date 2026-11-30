@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""E-10 sampling: draw candidates with the registered seed, keep those the differential oracle shows to change
+"""E-11 sampling: draw candidates with the registered seed, keep those the differential oracle shows to change
 behaviour, until 60 are kept or the candidates run out.
 
 usage: sample.py <e10 dir with orig/ oracle/ cand.tsv> [target=60]
