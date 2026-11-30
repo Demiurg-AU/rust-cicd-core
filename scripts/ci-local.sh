@@ -361,7 +361,7 @@ seal_evidence() {
   printf '%s\n' "$@" > "$dir/expected-gates.txt" ||
     { echo "witness gate inventory failed"; return 1; }
   witness_check "$dir/results.tsv" "$@" || return 1
-  ( cd "$dir" && sha256sum ./*.log env.txt expected-gates.txt results.tsv signatures.tsv summary.txt lean-theorems.txt > SHA256SUMS ) ||
+  ( cd "$dir" && sha256sum ./*.log env.txt expected-gates.txt results.tsv signatures.tsv summary.txt lean-theorems.txt report.json report.sarif > SHA256SUMS ) ||
     { echo "witness checksum failed"; return 1; }
 }
 
@@ -1870,6 +1870,9 @@ TOTAL=$(($(wc -l < "$RES") - 1)); OK=$(grep -c $'\tPASS$' "$RES" || true)
 echo "PROGRESS=$OK/$TOTAL" | tee "$EV/summary.txt"
 echo "evidence=$EV" | tee -a "$EV/summary.txt"
 echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
+# machine-readable reports (JSON for tools, SARIF 2.1.0 for GitHub code scanning), sealed with the rest; a converter
+# that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
+"$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
   seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..112} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
 else

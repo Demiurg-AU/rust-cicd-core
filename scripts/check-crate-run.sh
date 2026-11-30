@@ -26,6 +26,11 @@ if ! python3 "$TPL/scripts/pilot-report.py" "$cfg/work" "$log" "$rc"; then
   [ "$rc" -ne 0 ] || rc=1
 fi
 if [ "${status[1]}" -ne 0 ] && [ "$rc" -eq 0 ]; then rc=${status[1]}; fi
+# the run's machine-readable reports at the artifact root (report.sarif for a caller's code-scanning upload job)
+for r in report.json report.sarif; do
+  f="$(find "$cfg/work" -path '*/evidence/*' -name "$r" -print 2>/dev/null | sort | tail -1)"   # $cfg is fresh per run
+  if [ -n "$f" ]; then cp "$f" "$cfg/work/$r"; fi
+done
 {
   echo '### rust-cicd-core stage 3a'
   echo
