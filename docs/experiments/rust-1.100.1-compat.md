@@ -89,8 +89,9 @@ rustc 1.100.1. Older records keep the version they were measured with.
 `scripts/ci-local.sh` on that tree with rustc 1.100.1 (live policy from `scripts/fetch-policy.sh`): **197/197 PASS**,
 S0b included. A first run without the live policy failed only T3 ("live policy unavailable") and T1 after it.
 
-Not changed here (separate decisions): the fuzz pin `nightly-2026-11-15` (has the regression, see Controls); the
-local default `stable` of the run machine (1.100.0).
+Fuzz pin, next change: `nightly-2026-11-15` → `nightly-2026-11-26` (`6c709eb42`, built after the revert
+rust-lang/rust#166340): the reproducer passes on it (`controls/R1.nightly-2026-11-26.log`) and the fuzz target
+`checked_add` builds. Not changed by these records: the local default `stable` of the run machine (1.100.0).
 
 ### Checklist for the next pin move
 
