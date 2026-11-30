@@ -401,17 +401,21 @@ run S1e no-panic-lints pass - "$ROOT" cargo clippy --locked -- -D warnings "${NO
 # S1f (behaviour): the test binaries, built in RELEASE, run directly under `env -i` (no CARGO_* runtime variables).
 release_tests() { # <crate dir>
   local exes n=0 e
-  exes="$(cd "$1" && cargo test --release --locked --no-run --message-format=json 2>/dev/null | "$PY" -c '
+  # --all-targets: benches too (E-11 G187: a regression only a bench exercised passed S1f; `cargo test --all-targets`
+  # caught it). A bench runs without arguments: `-q` is a name filter to a harness = false bench (0 benches run).
+  exes="$(cd "$1" && cargo test --release --locked --all-targets --no-run --message-format=json 2>/dev/null | "$PY" -c '
 import json, sys
 for line in sys.stdin:
     try: m = json.loads(line)
     except ValueError: continue
     if m.get("reason") == "compiler-artifact" and (m.get("profile") or {}).get("test") and m.get("executable"):
-        print(m["executable"])')" || { echo "RELEASE-TESTS build failed"; return 1; }
+        print((m.get("target") or {}).get("kind", ["?"])[0] + "\t" + m["executable"])')" || { echo "RELEASE-TESTS build failed"; return 1; }
   [ -n "$exes" ] || { echo "RELEASE-TESTS no test binary built"; return 1; }
-  while IFS= read -r e; do
-    n=$((n + 1)); echo "RELEASE-TESTS run $(basename "$e")"
-    ( cd "$1" && sandbox env -i PATH=/usr/bin:/bin "$e" -q ) || { echo "RELEASE-TESTS FAILED: $(basename "$e") (release profile, clean environment)"; return 1; }
+  local kind args
+  while IFS=$'\t' read -r kind e; do
+    n=$((n + 1)); echo "RELEASE-TESTS run $kind $(basename "$e")"
+    args=(-q); [ "$kind" = bench ] && args=()
+    ( cd "$1" && sandbox env -i PATH=/usr/bin:/bin "$e" "${args[@]}" ) || { echo "RELEASE-TESTS FAILED: $(basename "$e") (release profile, clean environment)"; return 1; }
   done <<< "$exes"
   echo "RELEASE-TESTS $n binaries passed in release under env -i"
 }
@@ -792,6 +796,11 @@ fork_canary() { # <dir> <function body> [with-test]
 # C36: env fork - correct under `cargo test`, wrong in the shipped binary: only S1f's direct run sees it
 fork_canary fork-env '    if std::env::var_os(concat!("CARGO_", "MANIFEST_DIR")).is_some() { 1 } else { 2 }' with-test
 CARGO_TARGET_DIR="$CAN/fork-env/target" run C36 canary-env-fork-release fail 'RELEASE-TESTS FAILED' "$CAN/fork-env" release_tests "$CAN/fork-env"
+# C113: a regression only a bench exercises (E-11 G187): S1f runs bench targets, without the `-q` that a
+# harness = false bench takes as a name filter
+mk bench; printf '\n[[bench]]\nname = "canary_bench"\nharness = false\n' >> "$CAN/bench/Cargo.toml"
+mkdir -p "$CAN/bench/benches"; printf 'fn main() {\n    assert_eq!(1 + 1, 3, "canary bench");\n}\n' > "$CAN/bench/benches/canary_bench.rs"
+CARGO_TARGET_DIR="$CAN/bench/target" run C113 canary-release-tests-run-benches fail 'RELEASE-TESTS FAILED: canary_bench-' "$CAN/bench" release_tests "$CAN/bench"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
     return 1;
@@ -1874,7 +1883,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..112} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..113} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..112} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..113} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
