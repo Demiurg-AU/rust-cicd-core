@@ -41,8 +41,13 @@ Test counts are the same on both toolchains (`evidence/e10/out/test-results-summ
 - C1–C3, H1–H2: PASS on both → **compatible on the checked corpus**. Neither crate contains the affected pattern
   (no `Iterator` impl bounded through `Deref::Target`), so this corpus is not itself a witness of the regression;
   R1 is.
-- Overall **PASS**: 1.100.1 introduces no failure on the checked corpus and fixes #166229. The pin stays 1.100.0;
-  moving it to 1.100.1 is a separate, owner-approved change (S0b).
+- Overall **PASS**: 1.100.1 introduces no failure on the checked corpus and fixes #166229.
+
+## Follow-up
+
+Owner approved (2026-11-30) moving the pin to 1.100.1: `rust-toolchain.toml`, every workflow `toolchain:` /
+`RUSTUP_TOOLCHAIN`, `docs/QUICKSTART.md` and the pilot README, in the same change as this record. S0b then requires
+rustc 1.100.1. Older records keep the version they were measured with.
 
 ## Evidence
 
