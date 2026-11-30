@@ -97,6 +97,8 @@ rust-lang/rust#166340): the reproducer passes on it (`controls/R1.nightly-2026-1
 
 1. Primary source: the version's section in `RELEASES.md` and the issues it links; take reproducers verbatim.
 2. Window: reproducer on the previous release, the old pin, the new pin, and the fuzz nightly.
+   Keep each upstream reproducer as `docs/experiments/evidence/<id>/repro-<issue>.rs`: `scripts/toolchain-watch.sh`
+   (weekly, advisory) compiles every such file on stable and beta from then on.
 3. Corpus: same SHA and `Cargo.lock`, `RUSTUP_TOOLCHAIN` per call, `--locked --offline`; scan the corpus for the trigger.
 4. Move every pin site together: `git grep -n '"<old>"' -- rust-toolchain.toml .github docs/QUICKSTART.md pilots/*/README.md`.
 5. `ci-local.sh` on the moved tree with `EXT_RULES`/`EXT_RULESETS` from `scripts/fetch-policy.sh`.
