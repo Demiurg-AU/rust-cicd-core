@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:55.184869894 +0000
+@@ -206,7 +206,7 @@
+                 return Err(Error::InvalidDigit);
+             }
+ 
+-            let digit = (c as char).to_digit(10).ok_or(Error::InvalidDigit)?;
++            let digit = (c as char).to_digit(9).ok_or(Error::InvalidDigit)?;
+             // mult * digit <= 900_000_000 and the sum stays below 1_000_000_000
+             nanos = mult
+                 .checked_mul(digit)

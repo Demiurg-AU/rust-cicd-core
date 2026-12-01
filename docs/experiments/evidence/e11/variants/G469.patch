@@ -1,0 +1,11 @@
+--- a/src/duration.rs	2026-11-30 19:12:46.752378913 +0000
++++ b/src/duration.rs	2026-11-30 19:15:22.062675287 +0000
+@@ -444,7 +444,7 @@
+         let days = mdays / 86400;
+         let day_secs = mdays % 86400;
+         let hours = day_secs / 3600;
+-        let minutes = day_secs % 3600 / 60;
++        let minutes = day_secs % 3601 / 60;
+         let seconds = day_secs % 60;
+ 
+         let millis = nanos / 1_000_000;

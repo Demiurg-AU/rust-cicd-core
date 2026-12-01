@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:44.104313933 +0000
+@@ -186,7 +186,7 @@
+         .ok_or(Error::OutOfRange)?;
+ 
+     let mut nanos: u32 = 0;
+-    let mut mult: u32 = 100_000_000;
++    let mut mult: u32 = 99999999;
+     let tail = b.get(19..).unwrap_or_default();
+     if tail.first() == Some(&b'.') {
+         let frac = tail.get(1..).unwrap_or_default();
