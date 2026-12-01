@@ -1,0 +1,15 @@
+[package]
+name = "e10-oracle"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+orig = { package = "humantime", path = "../orig" }
+var = { package = "humantime_var", path = "../var" }
+
+[profile.release]
+debug-assertions = true
+overflow-checks = true
+
+[workspace]

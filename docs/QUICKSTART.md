@@ -138,6 +138,10 @@ T1 fails because the threat model counts S1d as a control. One real failure, rep
 the first surviving mutant; `S1d-mutation.log` lists all of them: 15 or 16 in the 2026-11-27 runs (3 or 4 in
 `date.rs`, 5 in `duration.rs`, 7 in `wrapper.rs`).
 
+Why 15 or 16: `src/date.rs:311:16` is caught only by humantime's two unseeded random tests, about 69 % of runs
+([#82](https://github.com/Demiurg-AU/rust-cicd-core/issues/82)). In your crate, seed random tests or add a test for
+the boundary case; otherwise S1d can pass on one run and fail on the next for the same commit.
+
 ## 5. Re-run a failed check
 
 The full output is already in `<ID>-<name>.log`. To check a fix quickly, run the tool directly in the copy the run

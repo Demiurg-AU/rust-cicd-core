@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:20.671024574 +0000
+@@ -319,7 +319,7 @@
+     let q_cycles = (remdays / DAYS_PER_4Y).min(24);
+     remdays = remdays.checked_sub(q_cycles.checked_mul(DAYS_PER_4Y)?)?;
+ 
+-    let remyears = (remdays / 365).min(3);
++    let remyears = (remdays / 365).min(4);
+     remdays = remdays.checked_sub(remyears.checked_mul(365)?)?;
+ 
+     let mut year = remyears

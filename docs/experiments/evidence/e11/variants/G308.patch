@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:56.878875195 +0000
+@@ -338,7 +338,7 @@
+         }
+         remdays = remdays.checked_sub(mon_len)?;
+     }
+-    let mday = remdays.checked_add(1)?;
++    let mday = remdays.checked_add(0)?;
+     let mon = if mon > 10 {
+         year = year.checked_add(1)?;
+         mon.checked_sub(10)?
