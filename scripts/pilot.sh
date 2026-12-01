@@ -60,7 +60,8 @@ if [ "$STAGE" = 3b ]; then
   while IFS= read -r a; do cat "$a" >> "${a%.append}"; rm -f "$a"; done < <(find "$W" -name '*.append' -not -path '*/target/*')
   spec="$(cd "$P/spec" && find . -type f | sed 's#^\./#    #' | sort)"
 fi
-mkdir -p "$W/scripts" && cp "$TPL"/scripts/*.sh "$W/scripts/"
+# rcc-report.py: ci-local.sh writes report.json/report.sarif with it before sealing the evidence.
+mkdir -p "$W/scripts" && cp "$TPL"/scripts/*.sh "$TPL"/scripts/rcc-report.py "$W/scripts/"
 echo "PILOT $CRATE_NAME stage $STAGE"
 echo "  template: $tsha$([ "$tdirty" -gt 0 ] && echo " (+$tdirty uncommitted tracked changes)")"
 echo "  crate:    $CRATE_URL @ $CRATE_SHA"

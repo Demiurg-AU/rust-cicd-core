@@ -17,13 +17,13 @@ sudo apt-get install -y git curl build-essential cmake pkg-config libssl-dev pyt
 
 cd "$(mktemp -d)"    # downloads and installers land here; delete it afterwards
 
-# Rust 1.100.0 (90–200 s). If a system Rust exists, rustup prints "error: cannot install while Rust is installed"
+# Rust 1.100.1 (90–200 s). If a system Rust exists, rustup prints "error: cannot install while Rust is installed"
 # and then continues: with -y that is a warning, not a failure.
 # Each download, its check and the install are one && chain: a wrong SHA-256 (or a failed download) stops it
 # before anything runs or is unpacked.
 curl -sSfL -o rustup-init https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init &&
   echo "$(curl -sSfL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256 | cut -d' ' -f1)  rustup-init" | sha256sum -c - &&
-  chmod +x rustup-init && ./rustup-init -y --profile minimal --default-toolchain 1.100.0 --component clippy,rustfmt,llvm-tools-preview
+  chmod +x rustup-init && ./rustup-init -y --profile minimal --default-toolchain 1.100.1 --component clippy,rustfmt,llvm-tools-preview
 export PATH="$HOME/.cargo/bin:$PATH"
 
 # the tools the checks call (640–880 s: they are compiled from source)
@@ -234,6 +234,31 @@ runner for bubblewrap, and runs `scripts/pilot.sh ... 3a`. It uses `contents: re
 `persist-credentials: false`. `EXT_OFFLINE=1` is the default: live ruleset checks T1/T3 are reported as
 "unchecked: offline"; no repository-admin ruleset setup is needed for this mode.
 Read the job summary for the verdict and download `rcc-evidence-<run-id>-<attempt>` for the per-gate logs.
+**Code scanning (from the release after v0.3.1).** Every run also writes `report.json` (all gates) and
+`report.sarif` (SARIF 2.1.0: one result per gate that did not pass, located at the file and line its log names, for
+example a surviving mutant's `src/date.rs:43:9`) into the evidence. To see them as code scanning alerts, add a second
+job; only that job gets `security-events: write`, the checking job keeps `contents: read`:
+
+```yaml
+  sarif:
+    needs: check
+    if: always()
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: rcc-evidence-*
+          path: rcc-evidence
+          merge-multiple: true
+      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+        with:
+          sarif_file: rcc-evidence/report.sarif
+          category: rust-cicd-core
+```
+
 Artifacts expire after 30 days; the [candidate report](experiments/external-actions.md) preserves the
 key results and timing records. The workflow does not configure a persistent build cache.
 
