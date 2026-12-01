@@ -1,0 +1,11 @@
+--- a/src/duration.rs	2026-11-30 19:12:46.752378913 +0000
++++ b/src/duration.rs	2026-11-30 19:15:06.806069861 +0000
+@@ -442,7 +442,7 @@
+         let months = ydays / 2_630_016; // 30.44d
+         let mdays = ydays % 2_630_016;
+         let days = mdays / 86400;
+-        let day_secs = mdays % 86400;
++        let day_secs = mdays % 86401;
+         let hours = day_secs / 3600;
+         let minutes = day_secs % 3600 / 60;
+         let seconds = day_secs % 60;

@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:57.708183298 +0000
+@@ -329,7 +329,7 @@
+         .checked_add(2000)?;
+ 
+     // months from March
+-    let months = [31, 30, 31, 30, 31, 31, 30, 31, 30, 31, 31, 29];
++    let months = [31, 30, 31, 30, 32, 31, 30, 31, 30, 31, 31, 29];
+     let mut mon: i64 = 0;
+     for mon_len in months {
+         mon = mon.checked_add(1)?;

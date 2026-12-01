@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:28.067473033 +0000
+@@ -215,7 +215,7 @@
+             mult /= 10;
+         }
+     } else if !tail.is_empty()
+-        && (b.len() > 25 || (tail.first() != Some(&b'Z') && tail != b"+00:00"))
++        && (b.len() > 24 || (tail.first() != Some(&b'Z') && tail != b"+00:00"))
+     {
+         return Err(Error::InvalidFormat);
+     }
