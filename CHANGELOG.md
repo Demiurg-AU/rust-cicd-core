@@ -4,7 +4,30 @@ Notable changes per release. Each release's verification is in [docs/ROADMAP.md]
 
 ## Unreleased
 
+## v0.3.2 — 2026-12-01
+
+Security and correctness:
+- Release version gate: a tag must name the package version in `Cargo.toml` at the tagged commit, canary C111 (#93).
+  v0.3.1 shipped with version 0.3.0 in its SBOM; this cannot happen again.
+- Sandbox: code under test sees `$GITHUB_WORKSPACE`, not its parent directory, canary C112 (#93).
+- S1f runs bench targets too, without the `-q` that a `harness = false` bench takes as a name filter, canary C113
+  (#93). Found by the E-11 regression corpus: one regression only a bench exercised had passed the template.
+- Agent PR policy: when Codex cannot review a head (it reports `failed`), the owner can sign `merge-without-codex`
+  for that exact head (at most 24 h); findings are never overridden, canaries C114-C121 and A5 (#97, #96).
 - Preflight: a missing tool is named before any gate runs (`PREFLIGHT missing: ...`), canary C110 (#83).
+
+Toolchain:
+- Rust 1.100.1 pinned (S0b); E-10 compatibility check against 1.100.0 (#90).
+- Fuzzing on nightly-2026-11-26, built after the upstream fix for the compiler regression (#98).
+- Weekly advisory `toolchain-watch` of stable and beta, threat CI-17 (#99, #94).
+- Actions: zizmor-action 0.9.1, scorecard-action 2.6.0, codeql-action 4.39.4 (#92).
+
+Reports and documentation:
+- Every run seals `report.json` and `report.sarif` (SARIF 2.1.0) with its evidence; optional code-scanning upload
+  documented in the Quick Start (#93).
+- OSPS Baseline mapping, ARCHITECTURE, POLICIES, CONTRIBUTING, MAINTAINERS, this changelog; E-11 regression corpus
+  (template 57/60, minimal CI 58/60 before C113), E-12 (`--in-diff` rejected) (#91).
+- K1 signing instructions take `k1-sign.sh` from the default branch, whatever branch the clone has checked out (#95).
 
 ## v0.3.1 — 2026-11-28 (`867113d`)
 
