@@ -87,7 +87,7 @@ st="$P/work/status.tsv"; awk -F'\t' 'NR>1 {print "gate:" $1 "\t" $6 "\t" $3}' "$
 s3b=0
 if [ "$STAGE" = 3b ]; then
   if [ -f "$W/fuzz/fuzz-targets.tsv" ]; then
-    export RUSTUP_TOOLCHAIN="${FUZZ_TOOLCHAIN:-nightly-2026-11-15}"   # cargo-fuzz needs nightly (fuzz.yml pins the same)
+    export RUSTUP_TOOLCHAIN="${FUZZ_TOOLCHAIN:-nightly-2026-11-26}"   # cargo-fuzz needs nightly (fuzz.yml pins the same)
     ( cd "$W" && bash scripts/fuzz-gate.sh canary . "$P/work/fuzz-canaries" && bash scripts/fuzz-gate.sh run . "$P/work/fuzz-run" ) > "$P/work/fuzz.log" 2>&1
     r=$?; echo "  fuzz-gate canaries + run (exit $r, budget ${FUZZ_SECONDS:-60}s per target):"
     grep -E '^FUZZ (PASS|FAIL|CANARY)' "$P/work/fuzz.log" | sed 's/^/    /'

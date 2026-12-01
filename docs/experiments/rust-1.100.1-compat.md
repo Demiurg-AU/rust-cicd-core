@@ -89,13 +89,16 @@ rustc 1.100.1. Older records keep the version they were measured with.
 `scripts/ci-local.sh` on that tree with rustc 1.100.1 (live policy from `scripts/fetch-policy.sh`): **197/197 PASS**,
 S0b included. A first run without the live policy failed only T3 ("live policy unavailable") and T1 after it.
 
-Not changed here (separate decisions): the fuzz pin `nightly-2026-11-15` (has the regression, see Controls); the
-local default `stable` of the run machine (1.100.0).
+Fuzz pin, next change: `nightly-2026-11-15` → `nightly-2026-11-26` (`6c709eb42`, built after the revert
+rust-lang/rust#166340): the reproducer passes on it (`controls/R1.nightly-2026-11-26.log`) and the fuzz target
+`checked_add` builds. Not changed by these records: the local default `stable` of the run machine (1.100.0).
 
 ### Checklist for the next pin move
 
 1. Primary source: the version's section in `RELEASES.md` and the issues it links; take reproducers verbatim.
 2. Window: reproducer on the previous release, the old pin, the new pin, and the fuzz nightly.
+   Keep each upstream reproducer as `docs/experiments/evidence/<id>/repro-<issue>.rs`: `scripts/toolchain-watch.sh`
+   (weekly, advisory) compiles every such file on stable and beta from then on.
 3. Corpus: same SHA and `Cargo.lock`, `RUSTUP_TOOLCHAIN` per call, `--locked --offline`; scan the corpus for the trigger.
 4. Move every pin site together: `git grep -n '"<old>"' -- rust-toolchain.toml .github docs/QUICKSTART.md pilots/*/README.md`.
 5. `ci-local.sh` on the moved tree with `EXT_RULES`/`EXT_RULESETS` from `scripts/fetch-policy.sh`.
