@@ -1808,9 +1808,9 @@ k1pr() { # <dir> <labels now> <label events>: a pipeline PR at K1H/K1B with a cl
   mkpr "$1" feat/k1 'owner\towner\t0\th1\n' 'scripts/ci-local.sh\n' "$3" "$2" "$K1H\tcompleted\tfalse\tchatgpt-codex-connector[bot]\tBot\n"
   printf '%s\n' "$K1H" > "$1/head_sha.txt"; printf 'o/r\n' > "$1/repo.txt"; printf '42\n' > "$1/repo_id.txt"
   printf '7\n' > "$1/pr.txt"; printf '%s\n' "$K1B" > "$1/base_sha.txt"; mkdir -p "$1/approvals"; }
-k1sign() { # <dir> <key> <head> <base> <policy blob> <expires>: an approval comment as agent-pr-facts.sh saves it
-  printf 'RCC-APPROVAL-V1\nrepository: o/r (id 42)\npr: 7\naction: merge-pipeline-change\nhead: %s\nbase: %s\npolicy: %s\nexpires: %s\nnonce: %s\n' \
-    "$3" "$4" "$5" "$6" 0123456789abcdef0123456789abcdef > "$1/msg"
+k1sign() { # <dir> <key> <head> <base> <policy blob> <expires> [action]: an approval comment as agent-pr-facts.sh saves it
+  printf 'RCC-APPROVAL-V1\nrepository: o/r (id 42)\npr: 7\naction: %s\nhead: %s\nbase: %s\npolicy: %s\nexpires: %s\nnonce: %s\n' \
+    "${7:-merge-pipeline-change}" "$3" "$4" "$5" "$6" 0123456789abcdef0123456789abcdef > "$1/msg"
   ssh-keygen -q -Y sign -f "$2" -n rcc-approval "$1/msg" > /dev/null 2>&1
   { echo '```'; cat "$1/msg" "$1/msg.sig"; echo '```'; } > "$1/approvals/1.txt"; rm -f "$1/msg" "$1/msg.sig"; }
 k1pr "$K1D/ok" '' ''; k1sign "$K1D/ok" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E"
@@ -1835,6 +1835,34 @@ K1_ROOT="$K1D/req" run C102 canary-k1-other-policy fail "\\(K1: policy does not 
 K1_ROOT="$K1D/req" run C103 canary-k1-expired fail '\(K1: approval expired at ' "$ROOT" bash "$APP" "$K1D/expired"
 K1_ROOT="$K1D/req" run C104 canary-k1-expiry-too-far fail '\(K1: expires more than 72 h ahead\)' "$ROOT" bash "$APP" "$K1D/too-long"
 K1_ROOT="$K1D/req" run C105 canary-k1-tampered-nonce fail '\(K1: signature not valid for an allowed signer\)' "$ROOT" bash "$APP" "$K1D/tampered"
+# Codex fallback (#96): Codex reported "failed" on the head (it never reviewed); an owner signature with action
+# merge-without-codex (at most 24 h) replaces the review. A non-pipeline PR, so only the Codex rule decides.
+FBF="$K1H\tfailed\ttrue\tchatgpt-codex-connector[bot]\tBot\n"
+fbpr() { # <dir> <codex rows> <codex reviews>
+  mkpr "$1" feat/fb 'owner\towner\t0\th1\n' 'src/lib.rs\n' '' '' "$2"
+  printf '%s\n' "$K1H" > "$1/head_sha.txt"; printf 'o/r\n' > "$1/repo.txt"; printf '42\n' > "$1/repo_id.txt"
+  printf '7\n' > "$1/pr.txt"; printf '%s\n' "$K1B" > "$1/base_sha.txt"; mkdir -p "$1/approvals"; printf '%b' "$3" > "$1/codex_reviews.tsv"; }
+fbpr "$K1D/fb-ok" "$FBF" ''; k1sign "$K1D/fb-ok" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E" merge-without-codex
+fbpr "$K1D/fb-action" "$FBF" ''; k1sign "$K1D/fb-action" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E"
+fbpr "$K1D/fb-norow" '' ''; k1sign "$K1D/fb-norow" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E" merge-without-codex
+fbpr "$K1D/fb-findings" "$K1H\tcompleted\ttrue\tchatgpt-codex-connector[bot]\tBot\n" ''
+k1sign "$K1D/fb-findings" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E" merge-without-codex
+fbpr "$K1D/fb-reviewed" "$FBF" "$K1H\tchatgpt-codex-connector[bot]\tBot\tcomment\n"
+k1sign "$K1D/fb-reviewed" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E" merge-without-codex
+fbpr "$K1D/fb-spoofed" "$K1H\tfailed\ttrue\tchatgpt-codex-connector[bot]\tUser\n" ''
+k1sign "$K1D/fb-spoofed" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$K1E" merge-without-codex
+fbpr "$K1D/fb-long" "$FBF" ''
+k1sign "$K1D/fb-long" "$K1D/owner" "$K1H" "$K1B" "$K1P" "$(date -u -d '+30 hours' +%Y-%m-%dT%H:%M:%SZ)" merge-without-codex
+fbpr "$K1D/fb-head" "$FBF" ''; k1sign "$K1D/fb-head" "$K1D/owner" 3333333333333333333333333333333333333333 "$K1B" "$K1P" "$K1E" merge-without-codex
+K1_ROOT="$K1D/req" run A5 codex-fallback-owner-signature-approves pass - "$ROOT" bash "$APP" "$K1D/fb-ok"
+K1_ROOT="$K1D/req" run C114 canary-codex-fallback-wrong-action fail "fallback: action does not match \\(signed 'merge-pipeline-change'" "$ROOT" bash "$APP" "$K1D/fb-action"
+K1_ROOT="$K1D/req" run C115 canary-codex-fallback-no-failed-review fail 'fallback: Codex did not report failed on this head' "$ROOT" bash "$APP" "$K1D/fb-norow"
+K1_ROOT="$K1D/req" run C116 canary-codex-fallback-cannot-override-findings fail '^AGENT PR has unresolved Codex findings' "$ROOT" bash "$APP" "$K1D/fb-findings"
+K1_ROOT="$K1D/req" run C117 canary-codex-fallback-after-codex-review fail 'fallback: Codex left a review on this head' "$ROOT" bash "$APP" "$K1D/fb-reviewed"
+K1_ROOT="$K1D/req" run C118 canary-codex-fallback-spoofed-failed fail 'fallback: Codex did not report failed on this head' "$ROOT" bash "$APP" "$K1D/fb-spoofed"
+K1_ROOT="$K1D/req" run C119 canary-codex-fallback-expiry-too-far fail 'fallback: expires more than 24 h ahead' "$ROOT" bash "$APP" "$K1D/fb-long"
+K1_ROOT="$K1D/req" run C120 canary-codex-fallback-other-head fail "fallback: head does not match \\(signed '3{40}'" "$ROOT" bash "$APP" "$K1D/fb-head"
+K1_ROOT="$K1D/obs" run C121 canary-codex-fallback-needs-k1-required fail 'fallback: needs K1 mode required' "$ROOT" bash "$APP" "$K1D/fb-ok"
 # --- T2: the registries agree with each other (#G13): every canary that ran is relied on by a threat row or an
 # assumption (an orphan canary guards nothing anyone claims), every ext-controls row is named by a threat row,
 # every assumption belongs to a claim, every claim has an assumption row. C69-C71 plant each kind of drift.
@@ -1883,7 +1911,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..113} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..113} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi

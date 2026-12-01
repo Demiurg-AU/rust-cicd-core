@@ -14,6 +14,10 @@
 #   Keys: .github/k1-allowed-signers of the default branch (the checkout this policy runs from; a PR cannot add its
 #   own). Mode .github/k1-mode: off (label only) | observe (label decides, K1 verdict reported) | required (a valid
 #   signature is the approval; the label alone approves nothing).
+# Codex fallback (#96, owner decision): when the Codex integration reported status "failed" for the HEAD (it never
+#   reviewed, e.g. usage limit) and left no review or review comment on that head, an owner signature with
+#   action "merge-without-codex" (expiry at most 24 h) replaces the review. Only in K1 required mode. Findings, a
+#   missing Codex row, or any Codex review on the head refuse the fallback.
 set -euo pipefail
 F="${1:?facts dir}"
 LABEL="${OWNER_LABEL:-owner-approved-pipeline}"
@@ -29,7 +33,8 @@ k1_mode=off; [ -f "$K1_ROOT/.github/k1-mode" ] && k1_mode=$(tr -d '[:space:]' < 
 case "$k1_mode" in off|observe|required) ;; *) echo "AGENT K1 mode unknown: $k1_mode"; exit 2 ;; esac
 
 # k1_check: prints "valid" or the first reason no approval holds; exit 0 only for a valid one
-k1_check() {
+k1_check() { # [action] [max seconds ahead]
+  local action="${1:-merge-pipeline-change}" maxs="${2:-259200}"
   local signers="$K1_ROOT/.github/k1-allowed-signers" d="$F/approvals" f t k v reason="no signed approval"
   [ -s "$signers" ] || { echo "no allowed signers on the default branch"; return 1; }
   for k in repo.txt repo_id.txt pr.txt base_sha.txt; do [ -s "$F/$k" ] || { echo "facts missing: $k"; return 1; }; done
@@ -42,7 +47,7 @@ k1_check() {
     [ -f "$f" ] || continue
     local exp nonce got want field ok=1 i
     exp=$(sed -n 's/^expires: //p' "$f" | head -1); nonce=$(sed -n 's/^nonce: //p' "$f" | head -1)
-    for i in "repository:$repo (id $rid)" "pr:$pr" "action:merge-pipeline-change" "head:$head" "base:$base" "policy:$blob"; do
+    for i in "repository:$repo (id $rid)" "pr:$pr" "action:$action" "head:$head" "base:$base" "policy:$blob"; do
       field="${i%%:*}"; want="${i#*:}"; got=$(sed -n "s/^$field: //p" "$f" | head -1)
       [ "$got" = "$want" ] || { reason="$field does not match (signed '${got:-none}', live '$want')"; ok=0; break; }
     done
@@ -51,9 +56,9 @@ k1_check() {
     [[ "$exp" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] && v=$(date -u -d "$exp" +%s 2>/dev/null) \
       || { reason="expires is not a UTC timestamp"; continue; }
     [ "$v" -gt "$now" ] || { reason="approval expired at $exp"; continue; }
-    [ $((v - now)) -le 259200 ] || { reason="expires more than 72 h ahead"; continue; }
-    printf 'RCC-APPROVAL-V1\nrepository: %s (id %s)\npr: %s\naction: merge-pipeline-change\nhead: %s\nbase: %s\npolicy: %s\nexpires: %s\nnonce: %s\n' \
-      "$repo" "$rid" "$pr" "$head" "$base" "$blob" "$exp" "$nonce" > "$t/msg"
+    [ $((v - now)) -le "$maxs" ] || { reason="expires more than $((maxs / 3600)) h ahead"; continue; }
+    printf 'RCC-APPROVAL-V1\nrepository: %s (id %s)\npr: %s\naction: %s\nhead: %s\nbase: %s\npolicy: %s\nexpires: %s\nnonce: %s\n' \
+      "$repo" "$rid" "$pr" "$action" "$head" "$base" "$blob" "$exp" "$nonce" > "$t/msg"
     sed -n '/^-----BEGIN SSH SIGNATURE-----$/,/^-----END SSH SIGNATURE-----$/p' "$f" > "$t/sig"
     [ -s "$t/sig" ] || { reason="no signature block"; continue; }
     if ssh-keygen -Y verify -f "$signers" -I owner -n rcc-approval -s "$t/sig" < "$t/msg" > /dev/null 2>&1; then
@@ -61,6 +66,17 @@ k1_check() {
     reason="signature not valid for an allowed signer"
   done
   rm -rf "$t"; echo "$reason"; return 1
+}
+
+# codex_fallback <codex row for the head>: prints why the owner fallback holds, or the first reason it does not
+codex_fallback() {
+  [ "$k1_mode" = required ] || { echo "needs K1 mode required (is $k1_mode)"; return 1; }
+  [ -n "$1" ] && [ "$(cut -f2 <<< "$1")" = failed ] || { echo "Codex did not report failed on this head"; return 1; }
+  [ -f "$F/codex_reviews.tsv" ] || { echo "facts missing: codex_reviews.tsv"; return 1; }
+  if awk -F'\t' -v h="$head" -v l="$CODEX_LOGIN" '$1 == h && $2 == l { f = 1 } END { exit !f }' "$F/codex_reviews.tsv"; then
+    echo "Codex left a review on this head"; return 1; fi
+  local v; v=$(k1_check merge-without-codex 86400) || { echo "$v"; return 1; }
+  echo "owner signature merge-without-codex valid"
 }
 
 kind=human
@@ -105,7 +121,8 @@ fail=0
 {
   row=$(awk -F'\t' -v h="$head" -v l="$CODEX_LOGIN" '$1 == h && $4 == l && $5 == "Bot"' "$F/codex.tsv" | tail -n 1)
   if [ -z "$row" ] || [ "$(cut -f2 <<< "$row")" != completed ]; then
-    echo "AGENT PR head not reviewed by Codex: $head"; fail=1
+    if fb=$(codex_fallback "$row"); then echo "AGENT Codex did not run on $head: $fb"
+    else echo "AGENT PR head not reviewed by Codex: $head (fallback: $fb)"; fail=1; fi
   elif [ "$(cut -f3 <<< "$row")" != false ]; then
     echo "AGENT PR has unresolved Codex findings: $head"; fail=1
   fi
