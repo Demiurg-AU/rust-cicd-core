@@ -16,9 +16,14 @@ a valid signature ("would ACCEPT") and the label without a signature ("would BLO
 ## How the owner signs (own machine, own `gh` session)
 
 ```
-git -C ~/rcc-verify pull --ff-only
-bash ~/rcc-verify/scripts/k1-sign.sh Demiurg-AU/rust-cicd-core <PR> ~/.ssh/rcc-approval 24
+git -C ~/rcc-verify fetch -q origin
+git -C ~/rcc-verify show origin/main:scripts/k1-sign.sh > ~/k1-sign.sh
+bash ~/k1-sign.sh Demiurg-AU/rust-cicd-core <PR> ~/.ssh/rcc-approval 24
 ```
+
+The signer is taken from the default branch, whatever branch `~/rcc-verify` has checked out: a `pull` on another
+branch updates that branch and leaves no `scripts/k1-sign.sh` (2026-11-30, PR #90). The script is self-contained:
+it reads every value it signs from the live repository through `gh api`.
 
 The script reads the live repository id, head, base and the default branch's policy blob, shows the text, asks for
 `yes`, signs (`ssh-keygen -Y sign -n rcc-approval`) and posts the comment. One more push to the PR, a moved base or a
