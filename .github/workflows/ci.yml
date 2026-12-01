@@ -351,6 +351,7 @@ jobs:
         name: Discover and verify fixture coverage
         run: |
           python3 scripts/test-check-crate.py
+          python3 scripts/rcc-report.py --self-test
           python3 scripts/check-fixture-evidence.py --self-test
           python3 scripts/fixture-matrix.py --self-test
           matrix="$(python3 scripts/fixture-matrix.py)"
@@ -422,7 +423,7 @@ jobs:
           LEAN_TOOLCHAIN: lean-4.35.0
         run: |
           mkdir -p "$FIXTURE_DIR/scripts"
-          cp scripts/*.sh "$FIXTURE_DIR/scripts/"
+          cp scripts/*.sh scripts/rcc-report.py "$FIXTURE_DIR/scripts/"
           chmod +x "$FIXTURE_DIR/scripts/ci-local.sh"
           # invoked from the repo root through a relative path (as alisa-110 does): regression witness
           # for helper resolution after ci-local's own `cd "$ROOT"`

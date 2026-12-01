@@ -29,7 +29,7 @@ preflight() {
   fi
   echo "PREFLIGHT ok"
 }
-# one run per user at a time: the socket canaries (C31, C97, C107, C108, C109) open decoy sockets outside /tmp, and a
+# one run per user at a time: the socket canaries (C31, C97, C107, C108, C109, C112) open decoy sockets outside /tmp, and a
 # concurrent run's decoy is a socket the jail can reach - two runs side by side failed C108 on a good crate (2026-11-27)
 # The lock is held by flock(1) itself (-o: the script and its children never get the descriptor, so a stray child
 # cannot keep it after the run). RCC_LOCKED marks the re-executed script.
@@ -361,7 +361,7 @@ seal_evidence() {
   printf '%s\n' "$@" > "$dir/expected-gates.txt" ||
     { echo "witness gate inventory failed"; return 1; }
   witness_check "$dir/results.tsv" "$@" || return 1
-  ( cd "$dir" && sha256sum ./*.log env.txt expected-gates.txt results.tsv signatures.tsv summary.txt lean-theorems.txt > SHA256SUMS ) ||
+  ( cd "$dir" && sha256sum ./*.log env.txt expected-gates.txt results.tsv signatures.tsv summary.txt lean-theorems.txt report.json report.sarif > SHA256SUMS ) ||
     { echo "witness checksum failed"; return 1; }
 }
 
@@ -401,17 +401,21 @@ run S1e no-panic-lints pass - "$ROOT" cargo clippy --locked -- -D warnings "${NO
 # S1f (behaviour): the test binaries, built in RELEASE, run directly under `env -i` (no CARGO_* runtime variables).
 release_tests() { # <crate dir>
   local exes n=0 e
-  exes="$(cd "$1" && cargo test --release --locked --no-run --message-format=json 2>/dev/null | "$PY" -c '
+  # --all-targets: benches too (E-11 G187: a regression only a bench exercised passed S1f; `cargo test --all-targets`
+  # caught it). A bench runs without arguments: `-q` is a name filter to a harness = false bench (0 benches run).
+  exes="$(cd "$1" && cargo test --release --locked --all-targets --no-run --message-format=json 2>/dev/null | "$PY" -c '
 import json, sys
 for line in sys.stdin:
     try: m = json.loads(line)
     except ValueError: continue
     if m.get("reason") == "compiler-artifact" and (m.get("profile") or {}).get("test") and m.get("executable"):
-        print(m["executable"])')" || { echo "RELEASE-TESTS build failed"; return 1; }
+        print((m.get("target") or {}).get("kind", ["?"])[0] + "\t" + m["executable"])')" || { echo "RELEASE-TESTS build failed"; return 1; }
   [ -n "$exes" ] || { echo "RELEASE-TESTS no test binary built"; return 1; }
-  while IFS= read -r e; do
-    n=$((n + 1)); echo "RELEASE-TESTS run $(basename "$e")"
-    ( cd "$1" && sandbox env -i PATH=/usr/bin:/bin "$e" -q ) || { echo "RELEASE-TESTS FAILED: $(basename "$e") (release profile, clean environment)"; return 1; }
+  local kind args
+  while IFS=$'\t' read -r kind e; do
+    n=$((n + 1)); echo "RELEASE-TESTS run $kind $(basename "$e")"
+    args=(-q); [ "$kind" = bench ] && args=()
+    ( cd "$1" && sandbox env -i PATH=/usr/bin:/bin "$e" "${args[@]}" ) || { echo "RELEASE-TESTS FAILED: $(basename "$e") (release profile, clean environment)"; return 1; }
   done <<< "$exes"
   echo "RELEASE-TESTS $n binaries passed in release under env -i"
 }
@@ -792,6 +796,11 @@ fork_canary() { # <dir> <function body> [with-test]
 # C36: env fork - correct under `cargo test`, wrong in the shipped binary: only S1f's direct run sees it
 fork_canary fork-env '    if std::env::var_os(concat!("CARGO_", "MANIFEST_DIR")).is_some() { 1 } else { 2 }' with-test
 CARGO_TARGET_DIR="$CAN/fork-env/target" run C36 canary-env-fork-release fail 'RELEASE-TESTS FAILED' "$CAN/fork-env" release_tests "$CAN/fork-env"
+# C113: a regression only a bench exercises (E-11 G187): S1f runs bench targets, without the `-q` that a
+# harness = false bench takes as a name filter
+mk bench; printf '\n[[bench]]\nname = "canary_bench"\nharness = false\n' >> "$CAN/bench/Cargo.toml"
+mkdir -p "$CAN/bench/benches"; printf 'fn main() {\n    assert_eq!(1 + 1, 3, "canary bench");\n}\n' > "$CAN/bench/benches/canary_bench.rs"
+CARGO_TARGET_DIR="$CAN/bench/target" run C113 canary-release-tests-run-benches fail 'RELEASE-TESTS FAILED: canary_bench-' "$CAN/bench" release_tests "$CAN/bench"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
     return 1;
@@ -930,6 +939,12 @@ PFB="$WORK/preflight-bin"; mkdir -p "$PFB"
 for t in git python3 bwrap cargo rustc elan; do printf '#!/bin/sh\nexit 0\n' > "$PFB/$t"; chmod +x "$PFB/$t"; done
 run C110 canary-preflight-names-missing-tool fail '^PREFLIGHT missing: ssh-keygen \(package openssh-client\)$' "$ROOT" \
   env PATH="$PFB" REQUIRE_LEAN=1 /bin/bash -c "unset -f cargo elan; $(declare -f preflight); preflight"
+# C112: a sibling of the Actions checkout ($GITHUB_WORKSPACE/../x) is not the job's input; sandbox() kept the whole
+# parent visible, so a socket created there after discovery was reachable (self-hosted layouts put RUNNER_TEMP there)
+C112D="$(mktemp -d "${HOME:-/tmp}/.rcc-c112.XXXXXX")"; mkdir -p "$C112D/ws/proj" "$C112D/ws/sibling"; sig_volatile '<c112-dir>' "$C112D"
+run C112 canary-sandbox-hides-workspace-siblings fail '^SANDBOX no socket or network reachable' "$ROOT" \
+  env GITHUB_WORKSPACE="$C112D/ws/proj" bash -c '. "$1/sandbox.sh"; SANDBOX_SOCKS="$(sandbox_sockets)"; cd "$GITHUB_WORKSPACE" && sandbox_probe_sockets "$2"' _ "$SD" "$C112D/ws/sibling"
+rm -rf "${C112D:?}"
 # C34: a writable path that is (or passes through) a symlink - e.g. a committed fuzz/artifacts/<t> -> $RUNNER_TEMP -
 # would re-mount the link's target writable; the jail must refuse to start.
 mkdir "$HOST/c34-target"; mkdir "$CAN/c34"; ln -s "$HOST/c34-target" "$CAN/c34/artifacts"
@@ -1675,10 +1690,11 @@ else
 fi
 # --- R1/C14-C16: approved release source (SLSA-D). The same script release.yml runs before publishing. ---
 RSC="$SD/release-source-check.sh"
-[ -f "$RSC" ] || echo "RELEASE helper missing next to ci-local.sh: $RSC (gates R1/C14-C16 will FAIL)" >&2
+[ -f "$RSC" ] || echo "RELEASE helper missing next to ci-local.sh: $RSC (gates R1/C14-C16/C111 will FAIL)" >&2
 gitc() { git -c user.name=canary -c user.email=canary@invalid -c commit.gpgsign=false -c tag.gpgsign=false "$@"; }
 G="$CAN/relsrc"; rm -rf "$G"; mkdir -p "$G"
-( cd "$G" && gitc init -q -b main && gitc commit -q --allow-empty -m base && gitc tag v1.2.3 && gitc tag vbad \
+( cd "$G" && gitc init -q -b main && printf '[package]\nname = "x"\nversion = "1.2.3"\n' > Cargo.toml && gitc add Cargo.toml \
+  && gitc commit -q -m base && gitc tag v1.2.3 && gitc tag v1.2.4 && gitc tag vbad \
   && gitc checkout -q -b side && gitc commit -q --allow-empty -m side && gitc tag v9.9.9 && gitc checkout -q main ) > /dev/null 2>&1
 MAIN_SHA=$(git -C "$G" rev-parse main); SIDE_SHA=$(git -C "$G" rev-parse side)
 sig_volatile '<scratch-main>' "$MAIN_SHA"; sig_volatile '<scratch-side>' "$SIDE_SHA"
@@ -1686,6 +1702,8 @@ run R1 release-source-approved pass - "$G" bash "$RSC" refs/tags/v1.2.3 "$MAIN_S
 run C14 canary-release-off-main fail '^RELEASE source not approved' "$G" bash "$RSC" refs/tags/v9.9.9 "$SIDE_SHA" main
 run C15 canary-release-bad-ref fail '^RELEASE ref not approved' "$G" bash "$RSC" refs/tags/vbad "$MAIN_SHA" main
 run C16 canary-release-tag-mismatch fail '^RELEASE tag does not point at built commit' "$G" bash "$RSC" refs/tags/v1.2.3 "$SIDE_SHA" main
+# C111: the tag names another version than the built Cargo.toml (v0.3.1 shipped as 0.3.0, SBOM included)
+run C111 canary-release-version-mismatch fail '^RELEASE version mismatch: tag v1\.2\.4, Cargo\.toml version .1\.2\.3.' "$G" bash "$RSC" refs/tags/v1.2.4 "$MAIN_SHA" main
 # --- E1/C17-C19: signed gate evidence (CI-4). Same scripts the attest job and release.yml run. ---
 EPS="$SD/evidence-predicate.sh"; EVD="$SD/evidence-verdict.sh"
 for h in "$EPS" "$EVD"; do [ -f "$h" ] || echo "EVIDENCE helper missing next to ci-local.sh: $h (gates E1/C17-C19 will FAIL)" >&2; done
@@ -1889,8 +1907,11 @@ TOTAL=$(($(wc -l < "$RES") - 1)); OK=$(grep -c $'\tPASS$' "$RES" || true)
 echo "PROGRESS=$OK/$TOTAL" | tee "$EV/summary.txt"
 echo "evidence=$EV" | tee -a "$EV/summary.txt"
 echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
+# machine-readable reports (JSON for tools, SARIF 2.1.0 for GitHub code scanning), sealed with the rest; a converter
+# that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
+"$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..110} C{114..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..110} C{114..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
