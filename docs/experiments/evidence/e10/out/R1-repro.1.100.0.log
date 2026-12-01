@@ -1,0 +1,44 @@
+$ RUSTUP_TOOLCHAIN=1.100.0 rustc --edition 2021 --crate-type lib --out-dir $W/target-1.100.0/repro repro-166229.rs
+error[E0277]: `<<I as IvarType>::Type as InnerIvarType>::Output` is not an iterator
+  --> repro-166229.rs:39:5
+   |
+39 |     fn nth(&mut self, n: usize) -> Option<<<Self as Deref>::Target as Iterator>::Item> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `<<I as IvarType>::Type as InnerIvarType>::Output` is not an iterator
+   |
+   = help: the trait `Iterator` is not implemented for `<<I as IvarType>::Type as InnerIvarType>::Output`
+note: required for `Ivar<I>` to implement `Iterator`
+  --> repro-166229.rs:31:19
+   |
+31 | impl<I: IvarType> Iterator for Ivar<I>
+   |                   ^^^^^^^^     ^^^^^^^
+32 | where
+33 |     <Self as Deref>::Target: Iterator,
+   |                              -------- unsatisfied trait bound introduced here
+help: consider further restricting the associated type
+   |
+39 |     fn nth(&mut self, n: usize) -> Option<<<Self as Deref>::Target as Iterator>::Item> where <<I as IvarType>::Type as InnerIvarType>::Output: Iterator {
+   |                                                                                        ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+error[E0277]: `<<I as IvarType>::Type as InnerIvarType>::Output` is not an iterator
+  --> repro-166229.rs:51:5
+   |
+51 |     fn nth_back(&mut self, n: usize) -> Option<<<Self as Deref>::Target as Iterator>::Item> {
+   |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ `<<I as IvarType>::Type as InnerIvarType>::Output` is not an iterator
+   |
+   = help: the trait `Iterator` is not implemented for `<<I as IvarType>::Type as InnerIvarType>::Output`
+note: required for `Ivar<I>` to implement `Iterator`
+  --> repro-166229.rs:31:19
+   |
+31 | impl<I: IvarType> Iterator for Ivar<I>
+   |                   ^^^^^^^^     ^^^^^^^
+32 | where
+33 |     <Self as Deref>::Target: Iterator,
+   |                              -------- unsatisfied trait bound introduced here
+help: consider further restricting the associated type
+   |
+51 |     fn nth_back(&mut self, n: usize) -> Option<<<Self as Deref>::Target as Iterator>::Item> where <<I as IvarType>::Type as InnerIvarType>::Output: Iterator {
+   |                                                                                             ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+
+error: aborting due to 2 previous errors
+
+For more information about this error, try `rustc --explain E0277`.

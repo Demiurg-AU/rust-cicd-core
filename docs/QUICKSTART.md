@@ -17,13 +17,13 @@ sudo apt-get install -y git curl build-essential cmake pkg-config libssl-dev pyt
 
 cd "$(mktemp -d)"    # downloads and installers land here; delete it afterwards
 
-# Rust 1.100.0 (90–200 s). If a system Rust exists, rustup prints "error: cannot install while Rust is installed"
+# Rust 1.100.1 (90–200 s). If a system Rust exists, rustup prints "error: cannot install while Rust is installed"
 # and then continues: with -y that is a warning, not a failure.
 # Each download, its check and the install are one && chain: a wrong SHA-256 (or a failed download) stops it
 # before anything runs or is unpacked.
 curl -sSfL -o rustup-init https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init &&
   echo "$(curl -sSfL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init.sha256 | cut -d' ' -f1)  rustup-init" | sha256sum -c - &&
-  chmod +x rustup-init && ./rustup-init -y --profile minimal --default-toolchain 1.100.0 --component clippy,rustfmt,llvm-tools-preview
+  chmod +x rustup-init && ./rustup-init -y --profile minimal --default-toolchain 1.100.1 --component clippy,rustfmt,llvm-tools-preview
 export PATH="$HOME/.cargo/bin:$PATH"
 
 # the tools the checks call (640–880 s: they are compiled from source)
