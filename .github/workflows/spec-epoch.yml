@@ -18,7 +18,7 @@ concurrency:
 # rustup must never pick a toolchain from a checkout file (rust-toolchain.toml `path = ...` runs a checkout binary on
 # the first rustc/cargo call, #45 item 8): the environment wins over every such file. S0b checks it equals the pin.
 env:
-  RUSTUP_TOOLCHAIN: "1.100.0"
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   spec-epoch:
@@ -38,7 +38,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           # the pin lists components; inside the jail rustup cannot install them
           components: clippy, rustfmt, llvm-tools-preview
       - name: Jail for code under test (bubblewrap; threat CI-9)
