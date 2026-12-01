@@ -33,3 +33,10 @@ gh api "repos/$R/pulls/$N" --jq '.base.sha' > "$O/base_sha.txt"
 mkdir -p "$O/approvals"
 gh api --paginate "repos/$R/issues/$N/comments" --jq '.[] | select(.body | contains("RCC-APPROVAL-V1")) | .id' |
   while read -r id; do gh api "repos/$R/issues/comments/$id" --jq '.body' | tr -d '\r' > "$O/approvals/$id.txt"; done
+# Codex fallback (#96): every review and review comment the Codex integration left, by commit; any one on the head
+# refuses the owner fallback (the fallback replaces a review that never ran, never one that found something)
+{ gh api --paginate "repos/$R/pulls/$N/reviews" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") |
+    [.commit_id, .user.login, .user.type, "review"] | @tsv'
+  gh api --paginate "repos/$R/pulls/$N/comments" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") |
+    [.commit_id, .user.login, .user.type, "comment"] | @tsv'
+} > "$O/codex_reviews.tsv"
