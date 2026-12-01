@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:04.645478209 +0000
+@@ -371,7 +371,7 @@
+             mon,
+             mday,
+             secs_of_day / 3600,
+-            secs_of_day / 60 % 60,
++            secs_of_day / 61 % 60,
+             secs_of_day % 60
+         )?;
+         if self.1 == Seconds || nanos == 0 && self.1 == Smart {

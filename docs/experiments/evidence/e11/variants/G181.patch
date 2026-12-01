@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:14.885612741 +0000
+@@ -190,7 +190,7 @@
+     let tail = b.get(19..).unwrap_or_default();
+     if tail.first() == Some(&b'.') {
+         let frac = tail.get(1..).unwrap_or_default();
+-        let last = frac.len().checked_sub(1);
++        let last = frac.len().checked_sub(0);
+         let tz_start = frac.len().checked_sub(6);
+         for (idx, &c) in frac.iter().enumerate() {
+             if c == b'Z' {

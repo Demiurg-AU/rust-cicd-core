@@ -68,6 +68,30 @@ A3 valid signature approves (required); A4 observe reports "would BLOCK" for the
 C99 key not in allowed_signers; C100 other head; C101 other base; C102 other policy blob; C103 expired;
 C104 expiry more than 72 h ahead; C105 a field changed after signing.
 
+## Codex fallback (`merge-without-codex`, #96)
+
+Every PR needs a completed Codex review of its exact head. When the Codex integration cannot review (it reports
+status `failed`, for example on a usage limit), the owner can sign a second action for that head instead:
+
+```bash
+scripts/k1-sign.sh Demiurg-AU/rust-cicd-core <pr> ~/.ssh/rcc-approval 24 merge-without-codex
+```
+
+The policy accepts it only when all of these hold; otherwise it reports `fallback: <reason>`:
+
+- K1 mode is `required`;
+- the genuine Codex integration (login and Bot type) reported `failed` for exactly this head;
+- Codex left no review and no review comment on this head (a fallback never replaces a review that found something);
+- the signature names this repository, PR, head, base and policy blob, with action `merge-without-codex`, and
+  expires within 24 h.
+
+A pipeline PR then needs both signatures: `merge-pipeline-change` and `merge-without-codex`. With the fallback, the
+owner is the only reviewer of that head.
+
+Canaries: A5 valid fallback approves; C114 signature for the other action; C115 no failed Codex report; C116 findings
+cannot be overridden; C117 Codex reviewed the head; C118 a `failed` report from a non-Bot account; C119 expiry more
+than 24 h; C120 other head; C121 K1 not in required mode.
+
 ## Owner decisions (2026-11-24)
 
 1. K1 is used; `required` after both cases were seen in `observe`.

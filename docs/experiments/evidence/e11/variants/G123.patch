@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:33.733225671 +0000
+@@ -119,7 +119,7 @@
+             .checked_add(day.checked_sub(1)?)?
+             .checked_add(after_feb)?;
+         let py = year.checked_sub(1)?;
+-        let leap_years = (py.checked_sub(1968)? / 4)
++        let leap_years = (py.checked_sub(1968)? / 5)
+             .checked_sub(py.checked_sub(1900)? / 100)?
+             .checked_add(py.checked_sub(1600)? / 400)?;
+         year.checked_sub(1970)?

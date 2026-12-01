@@ -1,0 +1,70 @@
+# Toolchain watch (E-10 follow-up). ADVISORY: schedule and manual runs only, never on a pull request, and no ruleset
+# requires it, so it cannot block a merge. A red run is the early signal for the next pin move: a kept upstream
+# reproducer (docs/experiments/evidence/*/repro-*.rs) or the crate fails on stable/beta, or a newer stable exists
+# (a notice). Logic in scripts/toolchain-watch.sh; cargo runs jailed (CI-9). The canary step first proves the watch
+# sees a known regression: on 1.100.0 the reproducer of upstream issue 166229 must FAIL.
+name: toolchain-watch
+
+on:
+  schedule:
+    - cron: "23 5 * * 3"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      # never let rustup pick a toolchain from a checkout file (#45 item 8); the script sets one per call
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Toolchains (stable and beta float on purpose; 1.100.0 is the canary's known-bad compiler)
+        run: |
+          set -euo pipefail
+          for t in stable beta 1.100.0; do
+            rustup toolchain install "$t" --profile minimal --no-self-update
+          done
+          pin="$(sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p' rust-toolchain.toml)"
+          rustup toolchain install "$pin" --profile minimal --no-self-update
+      - name: Jail for code under test (bubblewrap; threat CI-9)
+        run: |
+          set -euo pipefail
+          command -v bwrap >/dev/null || { sudo apt-get update -q; sudo apt-get install -y -q bubblewrap; }
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          bwrap --ro-bind / / --dev /dev --proc /proc --unshare-pid --die-with-parent true
+      - name: Jail probe - no writes to runner files, no unix socket (docker.sock), no network
+        run: |
+          set -uo pipefail
+          . scripts/sandbox.sh; SANDBOX_WORK="$(mktemp -d)"; export SANDBOX_WORK; sandbox_enable
+          if sandbox_probe "$GITHUB_ENV" "$GITHUB_OUTPUT" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"; then exit 1; fi
+          rc=0; sandbox_probe_sockets "$(mktemp -d)" || rc=$?; [ "$rc" -eq 1 ] || exit 1
+      - name: Canary - the watch must see the known regression on 1.100.0
+        run: |
+          set -uo pipefail
+          rc=0; bash scripts/toolchain-watch.sh . "$RUNNER_TEMP/watch/canary" 1.100.0 || rc=$?
+          [ "$rc" -eq 1 ] || { echo "WATCH CANARY expected exit 1, got $rc"; exit 1; }
+          grep -qP '^repro:e10/repro-166229\t1\.100\.0\t.*\tFAIL\t' "$RUNNER_TEMP/watch/canary/results.tsv" \
+            || { echo "WATCH CANARY blind: the issue-166229 reproducer did not FAIL on 1.100.0"; exit 1; }
+          echo "WATCH CANARY PASS: known regression seen"
+      - name: Watch stable and beta
+        run: |
+          set -uo pipefail
+          rc=0; bash scripts/toolchain-watch.sh . "$RUNNER_TEMP/watch/run" stable beta || rc=$?
+          if [ -f "$RUNNER_TEMP/watch/run/new-stable.txt" ]; then
+            echo "::warning title=New Rust stable::$(cut -f2 "$RUNNER_TEMP/watch/run/new-stable.txt") is newer than the pin; run the E-10 checklist"
+          fi
+          exit "$rc"
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: toolchain-watch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/watch
+          if-no-files-found: ignore

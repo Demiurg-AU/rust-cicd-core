@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:15:05.378816719 +0000
+@@ -116,7 +116,7 @@
+     let after_feb = u64::from(leap && month > 2);
+     let calc = || -> Option<u64> {
+         let ydays = ydays
+-            .checked_add(day.checked_sub(1)?)?
++            .checked_add(day.checked_sub(2)?)?
+             .checked_add(after_feb)?;
+         let py = year.checked_sub(1)?;
+         let leap_years = (py.checked_sub(1968)? / 4)

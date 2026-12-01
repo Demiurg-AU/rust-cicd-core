@@ -1,0 +1,17 @@
+$ RUSTUP_TOOLCHAIN=1.100.1 cargo clippy --locked --offline --all-targets
+    Checking libc v0.2.191
+    Checking cfg-if v1.0.5
+    Checking zerocopy v0.8.64
+    Checking num-conv v0.2.2
+    Checking powerfmt v0.2.1
+    Checking time-core v0.1.9
+    Checking deranged v0.5.9
+    Checking bencher v0.1.5
+    Checking humantime v2.4.0 ($W/humantime)
+    Checking getrandom v0.3.4
+    Checking rand_core v0.9.5
+    Checking time v0.3.55
+    Checking ppv-lite86 v0.2.21
+    Checking rand_chacha v0.9.0
+    Checking rand v0.9.5
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 2.64s

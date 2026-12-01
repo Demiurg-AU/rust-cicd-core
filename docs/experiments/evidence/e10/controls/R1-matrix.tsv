@@ -1,0 +1,6 @@
+1.99.0	rustc 1.99.0 (b940084d7 2026-09-28)	PASS	0	0
+1.100.0	rustc 1.100.0 (0ef1bc386 2026-11-09)	FAIL	1	2
+1.100.1	rustc 1.100.1 (20ddd0171 2026-11-25)	PASS	0	0
+stable	rustc 1.100.0 (0ef1bc386 2026-11-09)	FAIL	1	2
+nightly-2026-11-15	rustc 1.102.0-nightly (5f4effd57 2026-11-13)	FAIL	1	2
+nightly-2026-11-26	rustc 1.102.0-nightly (6c709eb42 2026-11-25)	PASS	0	0

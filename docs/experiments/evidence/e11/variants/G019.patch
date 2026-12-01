@@ -1,0 +1,11 @@
+--- a/src/date.rs	2026-11-30 19:12:46.752245798 +0000
++++ b/src/date.rs	2026-11-30 19:14:49.793595010 +0000
+@@ -95,7 +95,7 @@
+ fn days_since_epoch(year: u64, month: u64, day: u64) -> Result<u64, Error> {
+     let leap = is_leap_year(year);
+     let (ydays, mdays): (u64, u64) = match month {
+-        1 => (0, 31),
++        2 => (0, 31),
+         2 if leap => (31, 29),
+         2 => (31, 28),
+         3 => (59, 31),
