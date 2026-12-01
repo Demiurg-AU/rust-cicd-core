@@ -22,7 +22,7 @@ jobs:
     permissions:
       contents: read
     env:
-      RUSTUP_TOOLCHAIN: nightly-2026-11-15
+      RUSTUP_TOOLCHAIN: nightly-2026-11-26
       # the prebuilt cargo-fuzz is a musl binary and defaults --target to its own triple; ASan needs glibc
       FUZZ_TARGET: x86_64-unknown-linux-gnu
       FUZZ_SECONDS: ${{ github.event_name == 'schedule' && '900' || '60' }}
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: nightly-2026-11-15
+          toolchain: nightly-2026-11-26
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
         with:
           tool: cargo-fuzz@0.13.2,cargo-audit@0.23.0
