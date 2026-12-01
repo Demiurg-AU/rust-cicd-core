@@ -1,4 +1,4 @@
-# Evidence for experiments E-1…E-8
+# Evidence for experiments E-1…E-10
 
 Raw outputs of the runs described in `docs/experiments/*.md`, copied unchanged from the agent workspace
 (archive `experiments-e1-e6.tar.gz`, SHA-256 `00556230ca85d726b17152756efda27685d02e830bd614c84f15fdd5976a5253`).
@@ -11,6 +11,7 @@ Raw outputs of the runs described in `docs/experiments/*.md`, copied unchanged f
 | `e4/` | E-4 second crate (`semver` `280ebcb6`): `pilot.env`, `claims.tsv`, per-gate logs in `evidence/` |
 | `e7/` | E-7 acceptance of target D: pilot 3b log, `status.tsv`, `fuzz.log`, ci-local `results.tsv`, HF6 and K4 SM4 logs |
 | `e8/` | E-8 cargo-mutants `--jobs`: `run.sh`, `summary.txt`, per run `<crate>-j<N>/` with `caught/missed/unviable/timeout.txt` and `run.txt` (wall, CPU, peak RSS) |
+| `e10/` | E-10 Rust 1.100.0 vs 1.100.1 (RCC-RUST-11001-COMPAT): `run.sh`, primary source (`RELEASES-1.100.1-excerpt.md`, `issue-166229.json`), upstream reproducer `repro-166229.rs`, `out/` per case and toolchain logs, `results.tsv`, `env.txt`; `controls/` reproducer on 1.99.0/1.100.0/1.100.1/fuzz nightly and the corpus pattern scan (local paths redacted to `$W`/`$HOME`) |
 | `variants/` | variant commits: `variants.bundle` (exact commit ids) and one `<id>.patch` per variant; `R6.Cargo.lock` |
 
 ## Reconstructing the variants

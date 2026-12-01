@@ -18,7 +18,7 @@ concurrency:
 # rustup must never pick a toolchain from a checkout file (rust-toolchain.toml `path = ...` runs a checkout binary on
 # the first rustc/cargo call, #45 item 8): the environment wins over every such file. S0b checks it equals the pin.
 env:
-  RUSTUP_TOOLCHAIN: "1.100.0"
+  RUSTUP_TOOLCHAIN: "1.100.1"
 
 jobs:
   core:
@@ -37,7 +37,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           components: clippy, rustfmt, llvm-tools-preview
 
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
@@ -115,7 +115,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           components: clippy, rustfmt, llvm-tools-preview
 
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5
@@ -175,6 +175,14 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
+          # the compiler is part of the judge (rust-toolchain.toml is a judge file): run with the BASE pin, not this
+          # workflow's, so a PR that moves the pin is judged by the old compiler here and by the new one in `core`
+          # (E-10: without this, every pin move fails S0b in this job). Exact x.y.z only; S0b re-checks it.
+          BASE_RUST="$(git show "$BASE:rust-toolchain.toml" | sed -n 's/^channel = "\([0-9]*\.[0-9]*\.[0-9]*\)"$/\1/p')"
+          [ -n "$BASE_RUST" ] || { echo "JUDGE base rust-toolchain.toml has no exact x.y.z channel"; exit 1; }
+          rustup toolchain install "$BASE_RUST" --profile minimal --component clippy,rustfmt,llvm-tools-preview --no-self-update
+          export RUSTUP_TOOLCHAIN="$BASE_RUST"
+          echo "JUDGE toolchain from base pin: $(rustc --version)"
           # the assembler itself comes from the base commit too (Codex P1 on #56): a PR that edits
           # scripts/base-judge.sh cannot skip the assembly or swap in its own judge
           if git cat-file -e "$BASE:scripts/base-judge.sh" 2>/dev/null; then
@@ -211,7 +219,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           # the pin lists components; inside the jail rustup cannot install them
           components: clippy, rustfmt, llvm-tools-preview
 
@@ -365,7 +373,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master @ 2026-11-15
         with:
-          toolchain: "1.100.0"
+          toolchain: "1.100.1"
           components: clippy, rustfmt, llvm-tools-preview
 
       - uses: taiki-e/install-action@ab49d3c64680143e184118bed66a46419fc15519 # v2.90.5

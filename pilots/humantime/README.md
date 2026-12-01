@@ -17,7 +17,7 @@ The last lines are the verdicts: `PILOT 3a core (ci-local): PASS|FAIL`, `PILOT 3
 results at any time: `bash scripts/pilot-verdict.sh pilots/humantime` (requirements come from `pilot.env`).
 
 (`3a` instead of `3b` runs only the configuration-only stage.) Needs what the template's own run needs (rustup with
-1.100.0, bubblewrap, cargo-nextest/llvm-cov/deny/audit/mutants/vet, elan for the Lean canaries) plus, for 3b,
+1.100.1, bubblewrap, cargo-nextest/llvm-cov/deny/audit/mutants/vet, elan for the Lean canaries) plus, for 3b,
 `cargo-fuzz` and `nightly-2026-11-15` with `llvm-tools-preview`. Without `gh` access, `EXT_OFFLINE=1` skips the
 live policy (T1/T3 then record it as unchecked).
 

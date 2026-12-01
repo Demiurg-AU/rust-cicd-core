@@ -1,0 +1,4 @@
+# pattern scan: Iterator impls and Deref impls in the checked crates (rust-cicd-core 867113d src/ tests/, humantime 76af473 src/ tests/ benches/)
+$ grep -rnE 'impl[^{]*Iterator for' ; grep -rnE 'impl[^{]*Deref(Mut)? for'
+humantime/src/wrapper.rs:67:impl Deref for Duration {
+humantime/src/wrapper.rs:105:impl Deref for Timestamp {
