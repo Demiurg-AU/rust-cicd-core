@@ -33,7 +33,7 @@ Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary an
 3. Sandbox keeps the parent of `GITHUB_WORKSPACE` visible; on a self-hosted runner with another layout a decoy socket is
    reachable. GitHub-hosted runners are not affected. Fix (C112) in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
 4. Mutation testing on PRs runs on the whole crate. Plain `cargo-mutants --in-diff` was tested and rejected: it lets a
-   test-deleting PR (E-1 R4) pass ([E-9](experiments/in-diff.md)).
+   test-deleting PR (E-1 R4) pass ([E-12](experiments/in-diff.md)).
 5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON. Added in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
 6. E-11 (60 generated regressions): no extra catches over the minimal CI for constant/arm changes; June 31 and
    September 31 slip past both (humantime has no 30-day-month test; cargo-mutants does not mutate literals).

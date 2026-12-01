@@ -1,4 +1,4 @@
-# Experiment E-9: `cargo mutants --in-diff` for S1d on pull requests
+# Experiment E-12: `cargo mutants --in-diff` for S1d on pull requests
 
 Registered and run 2026-11-30. Engineering program v1.0, P1 (cost without loss of quality).
 
