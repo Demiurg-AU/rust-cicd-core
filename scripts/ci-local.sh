@@ -752,30 +752,113 @@ seeded_rng_gate() { # <crate dir>
   "$PY" - "$1" <<'PY'
 import os, re, sys
 root = sys.argv[1]
-UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::random\b|random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|fastrand::|getrandom::)')
-MASK = re.compile(r'//.*$|"(?:\\.|[^"\\])*"')
+# unseeded sources; fastrand's seeded constructor Rng::with_seed is allowed (Codex P2 on #102)
+UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::random\b|random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
+# an item is test code when an attribute marks it: #[test], #[tokio::test], #[rstest], #[test_case(..)], or a
+# #[cfg(..)] whose condition names `test` outside not(..) (cfg(test), cfg(all(test, ..)), cfg(any(test, ..)))
+TEST_ATTR = re.compile(r'#\[\s*(?:[A-Za-z_]\w*::)*(?:test|rstest|test_case|tokio_test|quickcheck)\b')
+CFG_ATTR = re.compile(r'#\[\s*cfg\s*\(')
+
+def mask(src):
+    """Blank comments (// and nested /* */), string, raw-string and char literals; keep offsets and newlines."""
+    out, i, n = list(src), 0, len(src)
+    def blank(a, b):
+        for k in range(a, b):
+            if out[k] != '\n':
+                out[k] = ' '
+    while i < n:
+        c = src[i]
+        if src.startswith('//', i):
+            j = src.find('\n', i); j = n if j < 0 else j; blank(i, j); i = j
+        elif src.startswith('/*', i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if src.startswith('/*', j): depth += 1; j += 2
+                elif src.startswith('*/', j): depth -= 1; j += 2
+                else: j += 1
+            blank(i, j); i = j
+        elif re.match(r'b?r(#*)"', src[i:i + 40]) and (i == 0 or not (src[i - 1].isalnum() or src[i - 1] == '_')):
+            m = re.match(r'b?r(#*)"', src[i:]); close = '"' + m.group(1)
+            j = src.find(close, i + m.end()); j = n if j < 0 else j + len(close); blank(i, j); i = j
+        elif c == '"':
+            j = i + 1
+            while j < n and src[j] != '"':
+                j += 2 if src[j] == '\\' else 1
+            blank(i, j + 1); i = j + 1
+        elif c == "'":
+            m = re.match(r"'(?:\\(?:u\{[0-9a-fA-F]+\}|x[0-9a-fA-F]{2}|.)|[^'\\])'", src[i:])
+            if m: blank(i, i + m.end()); i += m.end()
+            else: i += 1  # a lifetime
+        else:
+            i += 1
+    return ''.join(out)
+
+def attr_end(t, i):
+    """index after the ] closing the attribute that starts at t[i] == '#'"""
+    depth, j = 0, i + 1
+    while j < len(t):
+        if t[j] == '[': depth += 1
+        elif t[j] == ']':
+            depth -= 1
+            if depth == 0: return j + 1
+        j += 1
+    return len(t)
+
+def is_test_attr(a):
+    if TEST_ATTR.match(a): return True
+    if CFG_ATTR.match(a):
+        cond = a[a.index('(') + 1:]
+        while True:  # drop not(..) clauses, innermost first
+            new = re.sub(r'\bnot\s*\([^()]*\)', '', cond)
+            if new == cond: break
+            cond = new
+        return re.search(r'\btest\b', cond) is not None
+    return False
+
+def test_spans(t):
+    """character spans of the items (fn, mod, impl, ...) marked as test code"""
+    spans, i = [], 0
+    while True:
+        i = t.find('#[', i)
+        if i < 0: return spans
+        e = attr_end(t, i)
+        if is_test_attr(t[i:e]):
+            # the item ends at its matching } or, for `mod x;` / `fn f();`, at the first ; before any {
+            j = e
+            while j < len(t) and t[j] not in '{;': j += 1
+            if j < len(t) and t[j] == '{':
+                depth, k = 0, j
+                while k < len(t):
+                    if t[k] == '{': depth += 1
+                    elif t[k] == '}':
+                        depth -= 1
+                        if depth == 0: break
+                    k += 1
+                spans.append((i, k + 1)); i = k + 1; continue
+        i = e
+
 hits = []
-def scan(path, start_at_cfg_test):
+def scan(path, whole):
     try:
-        lines = open(path, encoding='utf-8', errors='replace').read().split('\n')
+        src = open(path, encoding='utf-8', errors='replace').read()
     except OSError:
         return
-    on = not start_at_cfg_test
-    for n, line in enumerate(lines, 1):
-        if start_at_cfg_test and re.match(r'\s*#\[cfg\((all\()?test\b', line):
-            on = True
-        if on and UNSEEDED.search(MASK.sub('', line)):
-            hits.append(f'{os.path.relpath(path, root)}:{n}: {line.strip()[:100]}')
-for sub, cfg in (('src', True), ('tests', False), ('benches', False)):
+    t = mask(src)
+    spans = [(0, len(t))] if whole else test_spans(t)
+    for m in UNSEEDED.finditer(t):
+        if any(a <= m.start() < b for a, b in spans):
+            n = t.count('\n', 0, m.start()) + 1
+            hits.append(f'{os.path.relpath(path, root)}:{n}: {src.split(chr(10))[n - 1].strip()[:100]}')
+
+for sub, in_src in (('src', True), ('tests', False), ('benches', False)):
     base = os.path.join(root, sub)
     for d, dirs, names in os.walk(base):
         dirs[:] = [x for x in dirs if x not in ('target',)]
         for nm in sorted(names):
             if nm.endswith('.rs'):
                 rel = os.path.relpath(os.path.join(d, nm), base).split(os.sep)
-                # a test module in its own file (`mod tests;` -> tests.rs or tests/...) carries no #[cfg(test)] line
-                whole = (not cfg) or nm == 'tests.rs' or 'tests' in rel[:-1]
-                scan(os.path.join(d, nm), not whole)
+                # a test module in its own file (`mod tests;` -> tests.rs or tests/...) carries no attribute
+                scan(os.path.join(d, nm), (not in_src) or nm == 'tests.rs' or 'tests' in rel[:-1])
 if hits:
     print(f'RANDOM unseeded randomness in test code ({len(hits)}): seed it (StdRng::seed_from_u64) so the verdict is reproducible')
     for h in hits:
@@ -847,6 +930,15 @@ mk rnd-src; printf '\n#[cfg(test)]\nmod canary_rnd {\n    #[test]\n    fn canary
 run C122 canary-unseeded-random-in-src-test fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-src" seeded_rng_gate "$CAN/rnd-src"
 mk rnd-tests; mkdir -p "$CAN/rnd-tests/tests"; printf '#[test]\nfn canary_thread_rng() {\n    let _r = rand::thread_rng();\n}\n' > "$CAN/rnd-tests/tests/canary_rnd.rs"
 run C123 canary-unseeded-random-in-tests-dir fail 'tests/canary_rnd.rs:3: ' "$CAN/rnd-tests" seeded_rng_gate "$CAN/rnd-tests"
+# C124/C125 (Codex P2 on #102): a #[test] fn with no cfg(test) module, and a cfg(any(test, ..)) module, are test code
+mk rnd-fn; printf '\n#[test]\nfn canary_top_level() {\n    let x: u64 = rand::random();\n    assert!(x == x);\n}\n' >> "$CAN/rnd-fn/src/lib.rs"
+run C124 canary-unseeded-random-in-plain-test-fn fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-fn" seeded_rng_gate "$CAN/rnd-fn"
+mk rnd-any; printf '\n#[cfg(any(test, feature = "canary"))]\nmod canary_any {\n    pub fn r() -> u64 {\n        rand::random()\n    }\n}\n' >> "$CAN/rnd-any/src/lib.rs"
+run C125 canary-unseeded-random-in-cfg-any-test fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-any" seeded_rng_gate "$CAN/rnd-any"
+# M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
+# generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
+mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let _ = (s, r, g.u8(..));\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
     return 1;
@@ -1957,7 +2049,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..123} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..125} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..123} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..125} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
