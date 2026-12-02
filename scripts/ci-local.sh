@@ -744,6 +744,47 @@ PY
   echo "NEUTRAL tests pass on behaviour-preserving edits"
 }
 run S1h neutral-mutant pass - "$ROOT" neutral_gate "$ROOT" "$WORK/neutral-root"
+# S1j (#82, owner decision b): test code may not draw unseeded randomness. A mutant that only a random test can reach
+# otherwise gets its S1d verdict by lottery (humantime date.rs:311:16 was caught in ~69 % of runs): the same commit can
+# PASS once and FAIL the next time. Test code = `#[cfg(test)]` modules in src/ (from the attribute to the end of the
+# file), tests/, benches/. Seeded generators (`StdRng::seed_from_u64(..)`, `SmallRng::seed_from_u64(..)`) are fine.
+seeded_rng_gate() { # <crate dir>
+  "$PY" - "$1" <<'PY'
+import os, re, sys
+root = sys.argv[1]
+UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::random\b|random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|fastrand::|getrandom::)')
+MASK = re.compile(r'//.*$|"(?:\\.|[^"\\])*"')
+hits = []
+def scan(path, start_at_cfg_test):
+    try:
+        lines = open(path, encoding='utf-8', errors='replace').read().split('\n')
+    except OSError:
+        return
+    on = not start_at_cfg_test
+    for n, line in enumerate(lines, 1):
+        if start_at_cfg_test and re.match(r'\s*#\[cfg\((all\()?test\b', line):
+            on = True
+        if on and UNSEEDED.search(MASK.sub('', line)):
+            hits.append(f'{os.path.relpath(path, root)}:{n}: {line.strip()[:100]}')
+for sub, cfg in (('src', True), ('tests', False), ('benches', False)):
+    base = os.path.join(root, sub)
+    for d, dirs, names in os.walk(base):
+        dirs[:] = [x for x in dirs if x not in ('target',)]
+        for nm in sorted(names):
+            if nm.endswith('.rs'):
+                rel = os.path.relpath(os.path.join(d, nm), base).split(os.sep)
+                # a test module in its own file (`mod tests;` -> tests.rs or tests/...) carries no #[cfg(test)] line
+                whole = (not cfg) or nm == 'tests.rs' or 'tests' in rel[:-1]
+                scan(os.path.join(d, nm), not whole)
+if hits:
+    print(f'RANDOM unseeded randomness in test code ({len(hits)}): seed it (StdRng::seed_from_u64) so the verdict is reproducible')
+    for h in hits:
+        print('  ' + h)
+    sys.exit(1)
+print('RANDOM test code draws no unseeded randomness')
+PY
+}
+run S1j seeded-test-randomness pass - "$ROOT" seeded_rng_gate "$ROOT"
 # --- S2: supply chain ---
 run S2a deny pass - "$ROOT" cargo deny --locked check
 run S2b audit pass - "$ROOT" cargo audit
@@ -801,6 +842,11 @@ CARGO_TARGET_DIR="$CAN/fork-env/target" run C36 canary-env-fork-release fail 'RE
 mk bench; printf '\n[[bench]]\nname = "canary_bench"\nharness = false\n' >> "$CAN/bench/Cargo.toml"
 mkdir -p "$CAN/bench/benches"; printf 'fn main() {\n    assert_eq!(1 + 1, 3, "canary bench");\n}\n' > "$CAN/bench/benches/canary_bench.rs"
 CARGO_TARGET_DIR="$CAN/bench/target" run C113 canary-release-tests-run-benches fail 'RELEASE-TESTS FAILED: canary_bench-' "$CAN/bench" release_tests "$CAN/bench"
+# C122/C123 (#82): unseeded randomness in a src test module and in tests/ fails S1j
+mk rnd-src; printf '\n#[cfg(test)]\nmod canary_rnd {\n    #[test]\n    fn canary_random() {\n        let x: u64 = rand::random();\n        assert!(x == x);\n    }\n}\n' >> "$CAN/rnd-src/src/lib.rs"
+run C122 canary-unseeded-random-in-src-test fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-src" seeded_rng_gate "$CAN/rnd-src"
+mk rnd-tests; mkdir -p "$CAN/rnd-tests/tests"; printf '#[test]\nfn canary_thread_rng() {\n    let _r = rand::thread_rng();\n}\n' > "$CAN/rnd-tests/tests/canary_rnd.rs"
+run C123 canary-unseeded-random-in-tests-dir fail 'tests/canary_rnd.rs:2: ' "$CAN/rnd-tests" seeded_rng_gate "$CAN/rnd-tests"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
     return 1;
@@ -1911,7 +1957,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..123} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..123} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
