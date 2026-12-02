@@ -1,6 +1,7 @@
 # rust-cicd-core — status on one page
 
-Updated 2026-11-30, main `0b17ea9` (153 checks, 110 canaries after #83). History and evidence: [ROADMAP](ROADMAP.md). How to run: [Quick Start](QUICKSTART.md).
+Updated 2026-12-02, main `7e8e109` = release v0.3.2 (121 canaries). History and evidence: [ROADMAP](ROADMAP.md). Changes:
+[CHANGELOG](../CHANGELOG.md). How to run: [Quick Start](QUICKSTART.md).
 
 ## What it is
 
@@ -11,46 +12,41 @@ has a planted-bug canary that must fail for the stated reason, so a check that s
 
 | Release | Commit | Verified |
 |---|---|---|
-| v0.3.1 (latest) | `867113d` | release run, consumer check, #78 acceptance in a separate repository ([ROADMAP](ROADMAP.md)) |
+| v0.3.2 (latest) | `7e8e109` | release run (build, independent rebuild, signed gate evidence, verify before publish); consumer download: `SHA256SUMS` OK, SBOM says 0.3.2, provenance and SBOM attestations present |
+| v0.3.1 | `867113d` | release run, consumer check, #78 acceptance in a separate repository ([ROADMAP](ROADMAP.md)) |
 | v0.3.0 | `c6c825c` | release run, consumer check, clean-user Quick Start on the tag |
 
-Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary and its provenance are unaffected.
+Erratum: the v0.3.1 SBOM says `0.3.0` (Cargo.toml was not bumped). The binary and its provenance are unaffected. Since
+v0.3.2 the release gate refuses a tag that differs from the package version (C111).
 
 ## What a PASS means today
 
 | Guarantee | Evidence |
 |---|---|
-| Merged only with 9 required checks from GitHub Actions, no bypass actor | ruleset snapshot + T3 |
+| Merged only with 9 required checks from GitHub Actions, no bypass actor | ruleset snapshot + T3 (it caught the temporary ruleset change of 2026-12-01) |
 | Pipeline changes merged only with the owner's K1 signature | live BLOCK/ACCEPT on #59, every pipeline PR since |
-| On the crate: fmt, clippy, panic lints, no `unsafe`, release-mode tests, mutation testing, deny/audit/vet, jailed builds | 153 checks, 110 canaries (main) |
-| Catches regressions plain `fmt + clippy + test` misses | E-1: 9 of 9 seeded classes the minimal CI misses 6 of (test removal, panic path, `unsafe`, forks, dependencies). E-11: on 60 generated behaviour changes, 57 vs 58 for the minimal CI, none caught only by the template; the one it missed is fixed in #93 ([E-11](experiments/regression-corpus.md)) |
-| Releases reproducible and attested | build = rebuild digest, SLSA provenance, SBOM, consumer refusals |
+| Every PR reviewed by Codex, or, when Codex cannot run, by the owner's `merge-without-codex` signature | #97 (C114–C121, A5); used for #93, #91, #98, #99, #92, #95, #100 |
+| On the crate: fmt, clippy, panic lints, no `unsafe`, release-mode tests including benches, mutation testing, deny/audit/vet, jailed builds | 121 canaries; C113 added after E-11 |
+| Catches regressions plain `fmt + clippy + test` misses | E-1: 9 seeded classes, the minimal CI misses 6 (test removal, panic path, `unsafe`, forks, dependencies). E-11: 60 generated behaviour changes, 57 vs 58 for the minimal CI, none caught only by the template; the one it missed is fixed (C113) |
+| Releases reproducible and attested, version checked | build = rebuild digest, SLSA provenance, SBOM, tag = `Cargo.toml` version (C111) |
+| Machine-readable results | `report.json` and `report.sarif` sealed with every run's evidence |
 
 ## Open (work)
 
-1. Release version gate (C111) and main at 0.3.2: PR [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
-2. #82: a mutant's verdict can depend on unseeded random tests (humantime `date.rs:311:16`, caught in about 69 % of runs).
-3. Sandbox keeps the parent of `GITHUB_WORKSPACE` visible; on a self-hosted runner with another layout a decoy socket is
-   reachable. GitHub-hosted runners are not affected. Fix (C112) in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
-4. Mutation testing on PRs runs on the whole crate. Plain `cargo-mutants --in-diff` was tested and rejected: it lets a
-   test-deleting PR (E-1 R4) pass ([E-12](experiments/in-diff.md)).
-5. Results are `results.tsv` only: no SARIF for GitHub code scanning, no JSON. Added in [#93](https://github.com/Demiurg-AU/rust-cicd-core/pull/93).
-6. E-11 (60 generated regressions): no extra catches over the minimal CI for constant/arm changes; June 31 and
-   September 31 slip past both (humantime has no 30-day-month test; cargo-mutants does not mutate literals).
-7. OSPS Baseline mapped ([osps-baseline.md](osps-baseline.md)): open documentation items and owner decisions listed there.
+1. #82, owner decision (b): a gate that fails when tests use unseeded randomness; the pilot's random tests get seeded.
+2. June 31 and September 31 slip past humantime's tests and every gate (E-11 G064, G085): a test for 30-day months in
+   the pilot crate; cargo-mutants does not mutate literals.
+3. Dependabot #85–#89: follow-up bumps (zizmor-action 0.9.2, codeql-action 4.39.5) after rebase on main.
+4. OSPS Baseline: issue template (DO-02.01) and the open owner decisions in [osps-baseline.md](osps-baseline.md).
 
 ## Accepted residual risks
 
 19 threat rows are PARTIAL with the owner's written acceptance (#63, closed): single maintainer (SLSA-B), panics clippy
-cannot see (CODE-1), the same VM runs code and judge (CI-9), fuzzing as a time-bounded search (CI-8), and others.
+cannot see (CODE-1), the same VM runs code and judge (CI-9), fuzzing as a time-bounded search (CI-8), and others. With
+the Codex fallback, the owner is the only reviewer of a head Codex could not review.
 
 ## Owner actions pending
 
-- Decisions listed in [osps-baseline.md](osps-baseline.md) (DCO, CodeQL as a required check, `LICENSE` naming, VEX, MFA).
 - Add the erratum to the v0.3.1 release notes (release edits are refused from agent sessions).
 - K1 signatures on pipeline PRs as they become ready.
-
-## Next step
-
-Merge #93 (release version gate, sandbox scope, SARIF/JSON), then the owner's decision on #82, then a larger seeded
-regression corpus.
+- Decisions listed in [osps-baseline.md](osps-baseline.md) (DCO, CodeQL as a required check, `LICENSE` naming, VEX, MFA).
