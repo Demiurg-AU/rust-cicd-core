@@ -753,7 +753,7 @@ seeded_rng_gate() { # <crate dir>
 import os, re, sys
 root = sys.argv[1]
 # unseeded sources; fastrand's seeded constructor Rng::with_seed is allowed (Codex P2 on #102)
-UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::random\b|random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
+UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::random\b|(?<![\w.])random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
 # an item is test code when an attribute marks it: #[test], #[tokio::test], #[rstest], #[test_case(..)], or a
 # #[cfg(..)] whose condition names `test` outside not(..) (cfg(test), cfg(all(test, ..)), cfg(any(test, ..)))
 TEST_ATTR = re.compile(r'#\[\s*(?:[A-Za-z_]\w*::)*(?:test|rstest|test_case|tokio_test|quickcheck)\b')
@@ -861,11 +861,23 @@ def mod_children(path, t, spans, whole):
     out = []
     d, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
     sub = d if stem in ('lib', 'main', 'mod') else os.path.join(d, stem)
+    inline = []  # (start, end, name) of every inline `mod name { .. }`: a child `mod x;` inside it lives in name/x.rs
+    for im in re.finditer(r'\bmod\s+(\w+)\s*\{', t):
+        depth, k = 0, im.end() - 1
+        while k < len(t):
+            if t[k] == '{': depth += 1
+            elif t[k] == '}':
+                depth -= 1
+                if depth == 0: break
+            k += 1
+        inline.append((im.start(), k + 1, im.group(1)))
     for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;', t):
         if not (whole or any(a <= m.start() < b for a, b in spans)):
             continue
         name = m.group(2)
-        cands = [os.path.join(sub, name + '.rs'), os.path.join(sub, name, 'mod.rs')]
+        enclosing = [n for a, b, n in sorted(inline) if a < m.start() < b]
+        base = os.path.join(sub, *enclosing)
+        cands = [os.path.join(base, name + '.rs'), os.path.join(base, name, 'mod.rs')]
         out.extend(c for c in cands if os.path.isfile(c))
     return out
 
@@ -996,9 +1008,12 @@ mk rnd-use; mkdir -p "$CAN/rnd-use/tests"; printf 'use rand::{random};\n\n#[test
 run C126 canary-unseeded-random-imported-name fail 'tests/canary_use.rs:5: ' "$CAN/rnd-use" seeded_rng_gate "$CAN/rnd-use"
 mk rnd-ool; printf '\n#[cfg(test)]\nmod canary_ool;\n' >> "$CAN/rnd-ool/src/lib.rs"; printf 'fn sample() -> u64 {\n    rand::random()\n}\n\n#[test]\nfn canary_ool() {\n    let _ = sample();\n}\n' > "$CAN/rnd-ool/src/canary_ool.rs"
 run C127 canary-unseeded-random-out-of-line-test-module fail 'src/canary_ool.rs:2: ' "$CAN/rnd-ool" seeded_rng_gate "$CAN/rnd-ool"
+# C128 (Codex P2 on #102): `mod helpers;` inside an inline #[cfg(test)] mod lives in that module's directory
+mk rnd-nest; mkdir -p "$CAN/rnd-nest/src/canary_unit"; printf '\n#[cfg(test)]\nmod canary_unit {\n    mod helpers;\n}\n' >> "$CAN/rnd-nest/src/lib.rs"; printf 'pub fn r() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-nest/src/canary_unit/helpers.rs"
+run C128 canary-unseeded-random-nested-test-module-file fail 'src/canary_unit/helpers.rs:2: ' "$CAN/rnd-nest" seeded_rng_gate "$CAN/rnd-nest"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
-mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let _ = (s, r, g.u8(..));\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -2110,7 +2125,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..127} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..128} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..127} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..128} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
