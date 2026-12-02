@@ -826,6 +826,8 @@ def test_spans(t):
             # the item ends at its matching } or, for `mod x;` / `fn f();`, at the first ; before any {
             j = e
             while j < len(t) and t[j] not in '{;': j += 1
+            if j < len(t) and t[j] == ';':
+                spans.append((i, j + 1)); i = j + 1; continue
             if j < len(t) and t[j] == '{':
                 depth, k = 0, j
                 while k < len(t):
@@ -837,18 +839,71 @@ def test_spans(t):
                 spans.append((i, k + 1)); i = k + 1; continue
         i = e
 
-hits = []
+# names an import brings into scope (use rand::{random}; use rand::thread_rng; use rand::prelude::*) are unseeded
+# calls too (Codex P2 on #102)
+UNSEEDED_FN = ('random', 'thread_rng', 'rng')
+USE_RAND = re.compile(r'\buse\s+rand\s*::\s*([^;]*);')
+def imported_unseeded(t):
+    names = set()
+    for m in USE_RAND.finditer(t):
+        body = m.group(1)
+        if re.search(r'(^|[{,\s])(prelude\s*::\s*)?\*', body):
+            names.update(UNSEEDED_FN)
+        for nm in UNSEEDED_FN:
+            if re.search(r'(^|[{,:\s])' + nm + r'\s*(?:[},]|$)', body):
+                names.add(nm)
+        for nm, alias in re.findall(r'\b(random|thread_rng|rng)\s+as\s+(\w+)', body):
+            names.discard(nm); names.add(alias)
+    return names
+
+def mod_children(path, t, spans, whole):
+    """files of the out-of-line modules `mod x;` declared inside test code (or anywhere in a whole test file)"""
+    out = []
+    d, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
+    sub = d if stem in ('lib', 'main', 'mod') else os.path.join(d, stem)
+    for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;', t):
+        if not (whole or any(a <= m.start() < b for a, b in spans)):
+            continue
+        name = m.group(2)
+        cands = [os.path.join(sub, name + '.rs'), os.path.join(sub, name, 'mod.rs')]
+        out.extend(c for c in cands if os.path.isfile(c))
+    return out
+
+def path_attr_children(path, src, t, spans, whole):
+    """#[path = "x.rs"] mod y; inside test code: the string is masked in t, so read it from src at the same offset"""
+    out = []
+    for m in re.finditer(r'#\[\s*path\s*=\s*("[^"]*")\s*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*;', src):
+        if whole or any(a <= m.start() < b for a, b in spans):
+            c = os.path.normpath(os.path.join(os.path.dirname(path), m.group(1).strip('"')))
+            if os.path.isfile(c):
+                out.append(c)
+    return out
+
+hits, done = [], set()
 def scan(path, whole):
+    path = os.path.normpath(path)
+    if (path, whole) in done or (path, True) in done:
+        return
+    done.add((path, whole))
     try:
         src = open(path, encoding='utf-8', errors='replace').read()
     except OSError:
         return
     t = mask(src)
+    # test_spans also covers a test-marked out-of-line `mod x;` (the item ends at its ;)
     spans = [(0, len(t))] if whole else test_spans(t)
-    for m in UNSEEDED.finditer(t):
-        if any(a <= m.start() < b for a, b in spans):
+    names = imported_unseeded(t)
+    pats = [UNSEEDED] + ([re.compile(r'(?<![\w.:])(' + '|'.join(sorted(names)) + r')\s*(?:::\s*<[^>]*>\s*)?\(')] if names else [])
+    seen = set()
+    for pat in pats:
+        for m in pat.finditer(t):
+            if m.start() in seen or not any(a <= m.start() < b for a, b in spans):
+                continue
+            seen.add(m.start())
             n = t.count('\n', 0, m.start()) + 1
             hits.append(f'{os.path.relpath(path, root)}:{n}: {src.split(chr(10))[n - 1].strip()[:100]}')
+    for child in mod_children(path, t, spans, whole) + path_attr_children(path, src, t, spans, whole):
+        scan(child, True)
 
 for sub, in_src in (('src', True), ('tests', False), ('benches', False)):
     base = os.path.join(root, sub)
@@ -857,8 +912,9 @@ for sub, in_src in (('src', True), ('tests', False), ('benches', False)):
         for nm in sorted(names):
             if nm.endswith('.rs'):
                 rel = os.path.relpath(os.path.join(d, nm), base).split(os.sep)
-                # a test module in its own file (`mod tests;` -> tests.rs or tests/...) carries no attribute
+                # a test module in its own file is reached from its `#[cfg(test)] mod x;`; tests.rs and tests/ by name
                 scan(os.path.join(d, nm), (not in_src) or nm == 'tests.rs' or 'tests' in rel[:-1])
+hits = sorted(set(hits))
 if hits:
     print(f'RANDOM unseeded randomness in test code ({len(hits)}): seed it (StdRng::seed_from_u64) so the verdict is reproducible')
     for h in hits:
@@ -935,6 +991,11 @@ mk rnd-fn; printf '\n#[test]\nfn canary_top_level() {\n    let x: u64 = rand::ra
 run C124 canary-unseeded-random-in-plain-test-fn fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-fn" seeded_rng_gate "$CAN/rnd-fn"
 mk rnd-any; printf '\n#[cfg(any(test, feature = "canary"))]\nmod canary_any {\n    pub fn r() -> u64 {\n        rand::random()\n    }\n}\n' >> "$CAN/rnd-any/src/lib.rs"
 run C125 canary-unseeded-random-in-cfg-any-test fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-any" seeded_rng_gate "$CAN/rnd-any"
+# C126/C127 (Codex P2 on #102): an imported unseeded function (use rand::{random}) and a test module in its own file
+mk rnd-use; mkdir -p "$CAN/rnd-use/tests"; printf 'use rand::{random};\n\n#[test]\nfn canary_imported() {\n    let x: u64 = random();\n    assert!(x == x);\n}\n' > "$CAN/rnd-use/tests/canary_use.rs"
+run C126 canary-unseeded-random-imported-name fail 'tests/canary_use.rs:5: ' "$CAN/rnd-use" seeded_rng_gate "$CAN/rnd-use"
+mk rnd-ool; printf '\n#[cfg(test)]\nmod canary_ool;\n' >> "$CAN/rnd-ool/src/lib.rs"; printf 'fn sample() -> u64 {\n    rand::random()\n}\n\n#[test]\nfn canary_ool() {\n    let _ = sample();\n}\n' > "$CAN/rnd-ool/src/canary_ool.rs"
+run C127 canary-unseeded-random-out-of-line-test-module fail 'src/canary_ool.rs:2: ' "$CAN/rnd-ool" seeded_rng_gate "$CAN/rnd-ool"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let _ = (s, r, g.u8(..));\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
@@ -2049,7 +2110,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..125} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..127} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..125} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..127} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
