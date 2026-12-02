@@ -392,7 +392,8 @@ mod test {
     use std::str::from_utf8;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-    use rand::Rng;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
     use time::format_description::well_known::Rfc3339;
     use time::UtcDateTime;
 
@@ -570,12 +571,11 @@ mod test {
 
     #[test]
     fn random_past() {
-        let upper = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        // fixed seed and bound (2025-12-02T00:00:00Z): the same inputs on every run (rust-cicd-core #82)
+        let upper = 1_764_633_600;
+        let mut rng = StdRng::seed_from_u64(0x2026_1202_0001);
         for _ in 0..10000 {
-            let sec = rand::rng().random_range(0..upper);
+            let sec = rng.random_range(0..upper);
             let (s, time) = from_sec(sec);
             assert_eq!(parse_rfc3339(&s).unwrap(), time);
             assert_eq!(format_rfc3339(time).to_string(), s);
@@ -584,8 +584,9 @@ mod test {
 
     #[test]
     fn random_wide_range() {
+        let mut rng = StdRng::seed_from_u64(0x2026_1202_0002);
         for _ in 0..100_000 {
-            let sec = rand::rng().random_range(0..max::SECONDS);
+            let sec = rng.random_range(0..max::SECONDS);
             let (s, time) = from_sec(sec);
             assert_eq!(parse_rfc3339(&s).unwrap(), time);
             assert_eq!(format_rfc3339(time).to_string(), s);

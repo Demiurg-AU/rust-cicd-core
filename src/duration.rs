@@ -472,7 +472,8 @@ impl fmt::Display for FormattedDuration {
 mod test {
     use std::time::Duration;
 
-    use rand::Rng;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
 
     use super::Error;
     use super::{format_duration, parse_duration};
@@ -726,8 +727,9 @@ mod test {
 
     #[test]
     fn random_second() {
+        let mut rng = StdRng::seed_from_u64(0x2026_1202_0003);
         for _ in 0..10000 {
-            let sec = rand::rng().random_range(0..253_370_764_800);
+            let sec = rng.random_range(0..253_370_764_800);
             let d = Duration::new(sec, 0);
             assert_eq!(d, parse_duration(&format_duration(d).to_string()).unwrap());
         }
@@ -735,9 +737,10 @@ mod test {
 
     #[test]
     fn random_any() {
+        let mut rng = StdRng::seed_from_u64(0x2026_1202_0004);
         for _ in 0..10000 {
-            let sec = rand::rng().random_range(0..253_370_764_800);
-            let nanos = rand::rng().random_range(0..1_000_000_000);
+            let sec = rng.random_range(0..253_370_764_800);
+            let nanos = rng.random_range(0..1_000_000_000);
             let d = Duration::new(sec, nanos);
             assert_eq!(d, parse_duration(&format_duration(d).to_string()).unwrap());
         }
