@@ -755,7 +755,7 @@ seeded_rng_gate() { # <crate dir>
 import os, re, sys
 root = sys.argv[1]
 # unseeded sources; fastrand's seeded constructor Rng::with_seed is allowed (Codex P2 on #102)
-UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::(?:random|random_range|random_bool|random_ratio|random_iter|fill)\b|(?<![\w.])random::<|(?:try_)?from_entropy\s*\(|(?:try_)?from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
+UNSEEDED = re.compile(r'\b(thread_rng\b|rand::rng\b|rand::(?:random|random_range|random_bool|random_ratio|random_iter|fill)\b|(?<![\w.])random::<|(?:try_)?from_entropy\s*\(|(?:try_)?from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
 # an item is test code when an attribute marks it: #[test], #[tokio::test], #[rstest], #[test_case(..)], or a
 # #[cfg(..)] whose condition names `test` outside not(..) (cfg(test), cfg(all(test, ..)), cfg(any(test, ..)))
 TEST_ATTR = re.compile(r'#\[\s*(?:[A-Za-z_]\w*::)*(?:test|rstest|test_case|tokio_test|quickcheck)\b')
@@ -967,15 +967,20 @@ def include_children(path, src, t, spans, whole):
         c = os.path.normpath(os.path.join(os.path.dirname(path), m.group(1)))
         if os.path.isfile(c):
             ROOTS.add(c)  # its `mod x;` children resolve beside it, not under a directory named after it
-            out.append((c, inherit))
+            out.append((c, inherit, m.start()))
     return out
 
+def name_pattern(names):
+    """an imported unseeded name called (f(), f::<T>()) or taken as a value (let g = f; h(f)) (Codex P2 on #102)"""
+    return re.compile(r'(?<![\w.:])(' + '|'.join(sorted(names)) + r')(?:\s*(?:::\s*<[^>]*>\s*)?\(|(?=\s*[;,)]))')
+
 hits, done = [], set()
-def scan(path, whole):
+def scan(path, whole, inherited=frozenset()):
+    """inherited: unseeded names imported where this file was include!d (include! keeps the includer's scope)"""
     path = os.path.normpath(path)
-    if (path, whole) in done or (path, True) in done:
+    if (path, whole, inherited) in done or (path, True, inherited) in done:
         return
-    done.add((path, whole))
+    done.add((path, whole, inherited))
     try:
         src = open(path, encoding='utf-8', errors='replace').read()
     except OSError:
@@ -983,20 +988,26 @@ def scan(path, whole):
     t = mask(src)
     # test_spans also covers a test-marked out-of-line `mod x;` (the item ends at its ;)
     spans = [(0, len(t))] if whole else test_spans(t)
-    pats = [(UNSEEDED, 0, len(t))] + [
-        (re.compile(r'(?<![\w.:])(' + '|'.join(sorted(names)) + r')\s*(?:::\s*<[^>]*>\s*)?\('), a, b)
-        for a, b, names in imported_unseeded(t)]
+    imports = imported_unseeded(t) + ([(0, len(t), set(inherited))] if inherited else [])
+    pats = [(UNSEEDED, 0, len(t))] + [(name_pattern(names), a, b) for a, b, names in imports]
+    uses = [(u.start(), u.end()) for u in re.finditer(r'\b(?:use|extern\s+crate)\b[^;]*;', t)]  # imports are not draws
     seen = set()
     for pat, lo, hi in pats:
         for m in pat.finditer(t, lo, hi):
-            if m.start() in seen or not any(a <= m.start() < b for a, b in spans):
+            if m.start() in seen or not any(a <= m.start() < b for a, b in spans) \
+                    or any(a <= m.start() < b for a, b in uses):
                 continue
             seen.add(m.start())
             n = t.count('\n', 0, m.start()) + 1
             hits.append(f'{os.path.relpath(path, root)}:{n}: {src.split(chr(10))[n - 1].strip()[:100]}')
-    for child, inherit in mod_children(path, src, t, spans, whole) \
-            + include_children(path, src, t, spans, whole):
+    for child, inherit in mod_children(path, src, t, spans, whole):
         scan(child, inherit)
+    for child, inherit, site in include_children(path, src, t, spans, whole):
+        names = set()
+        for a, b, ns in imports:
+            if a <= site < b:
+                names |= ns
+        scan(child, inherit, frozenset(names))
 
 # targets declared with a custom path in Cargo.toml: [[test]] and [[bench]] are test code in full; [lib] and [[bin]]
 # and [[example]] hold test modules like src/ does
@@ -1150,6 +1161,12 @@ mk rnd-tryos; mkdir -p "$CAN/rnd-tryos/tests"; printf 'use rand::{rngs::StdRng, 
 run C141 canary-unseeded-random-try-from-os-rng fail 'tests/canary_try_os.rs:4: ' "$CAN/rnd-tryos" seeded_rng_gate "$CAN/rnd-tryos"
 mk rnd-incmod; printf '\ninclude!("../canary_checks.inc");\n' >> "$CAN/rnd-incmod/src/lib.rs"; printf '#[cfg(test)]\nmod canary_inc_helper;\n' > "$CAN/rnd-incmod/canary_checks.inc"; printf '#[test]\nfn canary_draw() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-incmod/canary_inc_helper.rs"
 run C142 canary-unseeded-random-module-of-included-file fail 'canary_inc_helper.rs:3: ' "$CAN/rnd-incmod" seeded_rng_gate "$CAN/rnd-incmod"
+# C143/C144 (Codex P2 on #102): an unseeded constructor taken as a function value; an import of the including file
+# used inside the included one
+mk rnd-fval; mkdir -p "$CAN/rnd-fval/tests"; printf '#[test]\nfn canary_fn_value() {\n    let create = rand::rng;\n    let mut rng = create();\n    let _ = rand::RngCore::next_u64(&mut rng);\n}\n' > "$CAN/rnd-fval/tests/canary_fn_value.rs"
+run C143 canary-unseeded-random-fn-value fail 'tests/canary_fn_value.rs:3: ' "$CAN/rnd-fval" seeded_rng_gate "$CAN/rnd-fval"
+mk rnd-incimp; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_draw;\ninclude!("../canary_checks.inc");\n' >> "$CAN/rnd-incimp/src/lib.rs"; printf '#[test]\nfn canary_check() {\n    let _: u64 = canary_draw();\n}\n' > "$CAN/rnd-incimp/canary_checks.inc"
+run C144 canary-unseeded-random-import-across-include fail 'canary_checks.inc:3: ' "$CAN/rnd-incimp" seeded_rng_gate "$CAN/rnd-incimp"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -2264,7 +2281,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..142} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..144} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..142} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..144} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
