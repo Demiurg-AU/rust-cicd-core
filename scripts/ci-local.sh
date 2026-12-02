@@ -1020,7 +1020,8 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset()):
             ct = mask(open(child, encoding='utf-8', errors='replace').read())
         except OSError:
             continue
-        got = set().union(*[ns for _, _, ns in imported_unseeded(ct)]) if imported_unseeded(ct) else set()
+        # only the included file's top-level imports reach the shared scope; a nested `mod m { use .. }` keeps its own
+        got = set().union(*[ns for a, b, ns in imported_unseeded(ct) if (a, b) == (0, len(ct))] or [set()])
         if got:
             blocks = [(a, b) for a, b in module_blocks(t) if a < site < b]
             a, b = max(blocks) if blocks else (0, len(t))
@@ -1028,6 +1029,11 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset()):
     sup = super_imports(t, parent)
     if sup:
         imports.append((0, len(t), sup))
+    # an inline `mod m { use super::x as y; }` resolves against the names bound around it, outermost first
+    for a, b in sorted(module_blocks(t)):
+        got = super_imports(t[a:b], names_at(imports, a))
+        if got:
+            imports.append((a, b, got))
     pats = [(UNSEEDED, 0, len(t))] + [(name_pattern(names), a, b) for a, b, names in imports]
     uses = [(u.start(), u.end()) for u in re.finditer(r'\b(?:use|extern\s+crate)\b[^;]*;', t)]  # imports are not draws
     seen = set()
@@ -1208,9 +1214,12 @@ run C145 canary-unseeded-random-parent-import-via-super fail 'src/canary_unit_te
 # C146 (Codex P2 on #102): an import made by an included file, used by a test in the including file
 mk rnd-incup; printf '\ninclude!("../canary_imports.inc");\n#[test]\nfn canary_check() {\n    let _: u64 = canary_draw();\n}\n' >> "$CAN/rnd-incup/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_draw;\n' > "$CAN/rnd-incup/canary_imports.inc"
 run C146 canary-unseeded-random-import-from-included-file fail 'src/lib.rs:[0-9]+: let _: u64 = canary_draw\(\);' "$CAN/rnd-incup" seeded_rng_gate "$CAN/rnd-incup"
+# C147 (Codex P2 on #102): a renamed super import inside an inline test module
+mk rnd-isup; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_draw;\n#[cfg(test)]\nmod canary_unit {\n    use super::canary_draw as canary_sample;\n    #[test]\n    fn canary_check() {\n        let _: u64 = canary_sample();\n    }\n}\n' >> "$CAN/rnd-isup/src/lib.rs"
+run C147 canary-unseeded-random-renamed-super-import-inline fail 'src/lib.rs:[0-9]+: let _: u64 = canary_sample\(\);' "$CAN/rnd-isup" seeded_rng_gate "$CAN/rnd-isup"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
-mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
+mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -2322,7 +2331,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..146} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..147} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..146} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..147} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
