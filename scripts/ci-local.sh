@@ -879,12 +879,14 @@ def imported_unseeded(t):
             scoped.append((a, b, names))
     return scoped
 
-def mod_children(path, t, spans, whole):
-    """files of the out-of-line modules `mod x;` declared inside test code (or anywhere in a whole test file)"""
-    out = []
+def module_dir(path):
+    """directory of this file's child modules: src/ for lib.rs, main.rs, mod.rs; src/a/ for src/a.rs"""
     d, stem = os.path.dirname(path), os.path.splitext(os.path.basename(path))[0]
-    sub = d if stem in ('lib', 'main', 'mod') else os.path.join(d, stem)
-    inline = []  # (start, end, name) of every inline `mod name { .. }`: a child `mod x;` inside it lives in name/x.rs
+    return d if stem in ('lib', 'main', 'mod') else os.path.join(d, stem)
+
+def inline_modules(t):
+    """(start, end, name) of every inline `mod name { .. }`: a child declared inside it lives under name/"""
+    inline = []
     for im in re.finditer(r'\bmod\s+(\w+)\s*\{', t):
         depth, k = 0, im.end() - 1
         while k < len(t):
@@ -894,6 +896,11 @@ def mod_children(path, t, spans, whole):
                 if depth == 0: break
             k += 1
         inline.append((im.start(), k + 1, im.group(1)))
+    return inline
+
+def mod_children(path, t, spans, whole):
+    """files of the out-of-line modules `mod x;` declared inside test code (or anywhere in a whole test file)"""
+    out, sub, inline = [], module_dir(path), inline_modules(t)
     for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;', t):
         if not (whole or any(a <= m.start() < b for a, b in spans)):
             continue
@@ -906,12 +913,15 @@ def mod_children(path, t, spans, whole):
 
 def path_attr_children(path, src, t, spans, whole):
     """#[path = "x.rs"] mod y; inside test code: the string is masked in t, so read it from src at the same offset"""
-    out = []
+    out, inline = [], inline_modules(t)
     for m in re.finditer(r'#\[\s*path\s*=\s*("[^"]*")\s*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*;', src):
         if t[m.start():m.start() + 2] != '#[':
             continue  # inside a comment or string literal: not compiled
         if whole or any(a <= m.start() < b for a, b in spans):
-            c = os.path.normpath(os.path.join(os.path.dirname(path), m.group(1).strip('"')))
+            # top level: relative to this file's directory; inside inline modules: to their module directory
+            enclosing = [n for a, b, n in sorted(inline) if a < m.start() < b]
+            base = os.path.join(module_dir(path), *enclosing) if enclosing else os.path.dirname(path)
+            c = os.path.normpath(os.path.join(base, m.group(1).strip('"')))
             if os.path.isfile(c):
                 out.append(c)
     return out
@@ -1072,6 +1082,9 @@ run C130 canary-unseeded-random-included-test-body fail 'canary_inc.inc:3: ' "$C
 # C131 (Codex P2 on #102): an integration test declared in Cargo.toml outside tests/
 mk rnd-qa; mkdir -p "$CAN/rnd-qa/qa"; printf '\n[[test]]\nname = "canary_qa"\npath = "qa/canary_qa.rs"\n' >> "$CAN/rnd-qa/Cargo.toml"; printf '#[test]\nfn canary_qa() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-qa/qa/canary_qa.rs"
 run C131 canary-unseeded-random-declared-test-target fail 'qa/canary_qa.rs:3: ' "$CAN/rnd-qa" seeded_rng_gate "$CAN/rnd-qa"
+# C132 (Codex P2 on #102): #[path] inside an inline test module resolves from that module's directory
+mk rnd-pth; mkdir -p "$CAN/rnd-pth/src/canary_unit"; printf '\n#[cfg(test)]\nmod canary_unit {\n    #[path = "custom.rs"]\n    mod helper;\n}\n' >> "$CAN/rnd-pth/src/lib.rs"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-pth/src/canary_unit/custom.rs"
+run C132 canary-unseeded-random-path-attr-in-inline-module fail 'src/canary_unit/custom.rs:2: ' "$CAN/rnd-pth" seeded_rng_gate "$CAN/rnd-pth"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"
@@ -2186,7 +2199,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..131} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..132} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..131} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..132} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
