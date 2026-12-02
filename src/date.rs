@@ -583,6 +583,25 @@ mod test {
     }
 
     #[test]
+    fn thirty_day_months_reject_day_31() {
+        // April, June, September, November have 30 days; every other month 31 (or February 28/29)
+        for m in [4, 6, 9, 11] {
+            let s31 = format!("2023-{m:02}-31T00:00:00Z");
+            assert_eq!(
+                parse_rfc3339(&s31).unwrap_err(),
+                super::Error::OutOfRange,
+                "{s31}"
+            );
+            let s30 = format!("2023-{m:02}-30T00:00:00Z");
+            assert!(parse_rfc3339(&s30).is_ok(), "{s30}");
+        }
+        for m in [1, 3, 5, 7, 8, 10, 12] {
+            let s31 = format!("2023-{m:02}-31T00:00:00Z");
+            assert!(parse_rfc3339(&s31).is_ok(), "{s31}");
+        }
+    }
+
+    #[test]
     fn random_wide_range() {
         let mut rng = StdRng::seed_from_u64(0x2026_1202_0002);
         for _ in 0..100_000 {
