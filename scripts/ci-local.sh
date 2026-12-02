@@ -755,7 +755,7 @@ seeded_rng_gate() { # <crate dir>
 import os, re, sys
 root = sys.argv[1]
 # unseeded sources; fastrand's seeded constructor Rng::with_seed is allowed (Codex P2 on #102)
-UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::(?:random|random_range|random_bool|random_ratio|random_iter|fill)\b|(?<![\w.])random::<|from_entropy\s*\(|from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
+UNSEEDED = re.compile(r'\b(thread_rng\s*\(|rand::rng\s*\(|rand::(?:random|random_range|random_bool|random_ratio|random_iter|fill)\b|(?<![\w.])random::<|(?:try_)?from_entropy\s*\(|(?:try_)?from_os_rng\s*\(|OsRng\b|getrandom::|fastrand::(?!Rng::with_seed\b))')
 # an item is test code when an attribute marks it: #[test], #[tokio::test], #[rstest], #[test_case(..)], or a
 # #[cfg(..)] whose condition names `test` outside not(..) (cfg(test), cfg(all(test, ..)), cfg(any(test, ..)))
 TEST_ATTR = re.compile(r'#\[\s*(?:[A-Za-z_]\w*::)*(?:test|rstest|test_case|tokio_test|quickcheck)\b')
@@ -966,6 +966,7 @@ def include_children(path, src, t, spans, whole):
         inherit = whole or any(a <= m.start() < b for a, b in spans)
         c = os.path.normpath(os.path.join(os.path.dirname(path), m.group(1)))
         if os.path.isfile(c):
+            ROOTS.add(c)  # its `mod x;` children resolve beside it, not under a directory named after it
             out.append((c, inherit))
     return out
 
@@ -1144,6 +1145,11 @@ run C139 canary-unseeded-random-test-in-module-of-custom-root fail 'custom/canar
 # C140 (Codex P2 on #102): a #[test] in a file pulled in by a top-level include!
 mk rnd-tinc; printf '\ninclude!("../canary_checks.inc");\n' >> "$CAN/rnd-tinc/src/lib.rs"; printf '#[test]\nfn canary_draw() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-tinc/canary_checks.inc"
 run C140 canary-unseeded-random-test-in-top-level-include fail 'canary_checks.inc:3: ' "$CAN/rnd-tinc" seeded_rng_gate "$CAN/rnd-tinc"
+# C141/C142 (Codex P2 on #102): the fallible OS-seeded constructor; a module declared in an included file
+mk rnd-tryos; mkdir -p "$CAN/rnd-tryos/tests"; printf 'use rand::{rngs::StdRng, RngCore, SeedableRng};\n#[test]\nfn canary_try_os() {\n    let mut rng = StdRng::try_from_os_rng().unwrap();\n    let _ = rng.next_u64();\n}\n' > "$CAN/rnd-tryos/tests/canary_try_os.rs"
+run C141 canary-unseeded-random-try-from-os-rng fail 'tests/canary_try_os.rs:4: ' "$CAN/rnd-tryos" seeded_rng_gate "$CAN/rnd-tryos"
+mk rnd-incmod; printf '\ninclude!("../canary_checks.inc");\n' >> "$CAN/rnd-incmod/src/lib.rs"; printf '#[cfg(test)]\nmod canary_inc_helper;\n' > "$CAN/rnd-incmod/canary_checks.inc"; printf '#[test]\nfn canary_draw() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-incmod/canary_inc_helper.rs"
+run C142 canary-unseeded-random-module-of-included-file fail 'canary_inc_helper.rs:3: ' "$CAN/rnd-incmod" seeded_rng_gate "$CAN/rnd-incmod"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -2258,7 +2264,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..140} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..142} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..140} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..142} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
