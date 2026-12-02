@@ -953,7 +953,7 @@ def mod_children(path, src, t, spans, whole):
         else:
             base = os.path.join(sub, *enclosing)
             cands = [os.path.join(base, name + '.rs'), os.path.join(base, name, 'mod.rs')]
-        out.extend((c, inherit) for c in cands if os.path.isfile(c))
+        out.extend((c, inherit, m.start(2)) for c in cands if os.path.isfile(c))
     return out
 
 def include_children(path, src, t, spans, whole):
@@ -975,12 +975,37 @@ def name_pattern(names):
     return re.compile(r'(?<![\w.:])(' + '|'.join(sorted(names)) + r')(?:\s*(?:::\s*<[^>]*>\s*)?\(|(?=\s*[;,)]))')
 
 hits, done = [], set()
-def scan(path, whole, inherited=frozenset()):
-    """inherited: unseeded names imported where this file was include!d (include! keeps the includer's scope)"""
+def super_imports(t, parent):
+    """names of the parent module (bound to unseeded RNG functions) that this file imports with use super::..:
+    the glob takes all of them; an explicit name or `name as alias` takes that one (Codex P2 on #102)"""
+    out = set()
+    for m in re.finditer(r'\buse\s+super\s*::\s*([^;]*);', t):
+        body = m.group(1)
+        if re.search(r'(^|[{,\s])\*', body):
+            out |= set(parent)
+        for nm in parent:
+            if re.search(r'(^|[{,\s])' + nm + r'\s*(?:[},]|$)', body):
+                out.add(nm)
+        for nm, alias in re.findall(r'\b(\w+)\s+as\s+(\w+)', body):
+            if nm in parent:
+                out.add(alias)
+    return out
+
+def names_at(imports, site):
+    names = set()
+    for a, b, ns in imports:
+        if a <= site < b:
+            names |= ns
+    return frozenset(n for n in names if re.fullmatch(r'\w+', n))  # plain names (not crate-alias patterns)
+
+def scan(path, whole, inherited=frozenset(), parent=frozenset()):
+    """inherited: unseeded names imported where this file was include!d (include! keeps the includer's scope);
+    parent: unseeded names bound in the declaring module, reachable through use super::"""
     path = os.path.normpath(path)
-    if (path, whole, inherited) in done or (path, True, inherited) in done:
+    key = (whole, inherited, parent)
+    if (path, key) in done or (path, (True, inherited, parent)) in done:
         return
-    done.add((path, whole, inherited))
+    done.add((path, key))
     try:
         src = open(path, encoding='utf-8', errors='replace').read()
     except OSError:
@@ -989,6 +1014,9 @@ def scan(path, whole, inherited=frozenset()):
     # test_spans also covers a test-marked out-of-line `mod x;` (the item ends at its ;)
     spans = [(0, len(t))] if whole else test_spans(t)
     imports = imported_unseeded(t) + ([(0, len(t), set(inherited))] if inherited else [])
+    sup = super_imports(t, parent)
+    if sup:
+        imports.append((0, len(t), sup))
     pats = [(UNSEEDED, 0, len(t))] + [(name_pattern(names), a, b) for a, b, names in imports]
     uses = [(u.start(), u.end()) for u in re.finditer(r'\b(?:use|extern\s+crate)\b[^;]*;', t)]  # imports are not draws
     seen = set()
@@ -1000,14 +1028,10 @@ def scan(path, whole, inherited=frozenset()):
             seen.add(m.start())
             n = t.count('\n', 0, m.start()) + 1
             hits.append(f'{os.path.relpath(path, root)}:{n}: {src.split(chr(10))[n - 1].strip()[:100]}')
-    for child, inherit in mod_children(path, src, t, spans, whole):
-        scan(child, inherit)
+    for child, inherit, site in mod_children(path, src, t, spans, whole):
+        scan(child, inherit, parent=names_at(imports, site))
     for child, inherit, site in include_children(path, src, t, spans, whole):
-        names = set()
-        for a, b, ns in imports:
-            if a <= site < b:
-                names |= ns
-        scan(child, inherit, frozenset(names))
+        scan(child, inherit, frozenset(n for a, b, ns in imports if a <= site < b for n in ns), parent)
 
 # targets declared with a custom path in Cargo.toml: [[test]] and [[bench]] are test code in full; [lib] and [[bin]]
 # and [[example]] hold test modules like src/ does
@@ -1167,6 +1191,9 @@ mk rnd-fval; mkdir -p "$CAN/rnd-fval/tests"; printf '#[test]\nfn canary_fn_value
 run C143 canary-unseeded-random-fn-value fail 'tests/canary_fn_value.rs:3: ' "$CAN/rnd-fval" seeded_rng_gate "$CAN/rnd-fval"
 mk rnd-incimp; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_draw;\ninclude!("../canary_checks.inc");\n' >> "$CAN/rnd-incimp/src/lib.rs"; printf '#[test]\nfn canary_check() {\n    let _: u64 = canary_draw();\n}\n' > "$CAN/rnd-incimp/canary_checks.inc"
 run C144 canary-unseeded-random-import-across-include fail 'canary_checks.inc:3: ' "$CAN/rnd-incimp" seeded_rng_gate "$CAN/rnd-incimp"
+# C145 (Codex P2 on #102): a parent's import reached from an out-of-line test module through use super::*
+mk rnd-super; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_draw;\n#[cfg(test)]\nmod canary_unit_tests;\n' >> "$CAN/rnd-super/src/lib.rs"; printf 'use super::*;\n#[test]\nfn canary_check() {\n    let _: u64 = canary_draw();\n}\n' > "$CAN/rnd-super/src/canary_unit_tests.rs"
+run C145 canary-unseeded-random-parent-import-via-super fail 'src/canary_unit_tests.rs:4: ' "$CAN/rnd-super" seeded_rng_gate "$CAN/rnd-super"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -2281,7 +2308,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..144} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..145} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..144} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..145} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
