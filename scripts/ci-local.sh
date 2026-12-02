@@ -908,32 +908,26 @@ def inline_modules(t):
         inline.append((im.start(), k + 1, im.group(1)))
     return inline
 
-def mod_children(path, t, spans, whole):
-    """files of the out-of-line modules `mod x;` declared inside test code (or anywhere in a whole test file)"""
+def mod_children(path, src, t, spans, whole):
+    """files of the out-of-line modules `mod x;` declared inside test code (or anywhere in a whole test file).
+    A #[path = ".."] among the declaration's attributes, in any order, replaces the default x.rs / x/mod.rs; its string
+    is masked in t, so it is read from src at the same offset (the attributes were matched in t: code, not comments)."""
     out, sub, inline = [], module_dir(path), inline_modules(t)
     for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;', t):
-        if not (whole or any(a <= m.start() < b for a, b in spans)):
+        # the module name lies inside the test item even when #[path] comes before #[cfg(test)]
+        if not (whole or any(a <= m.start(2) < b for a, b in spans)):
             continue
         name = m.group(2)
-        enclosing = [n for a, b, n in sorted(inline) if a < m.start() < b]
-        base = os.path.join(sub, *enclosing)
-        cands = [os.path.join(base, name + '.rs'), os.path.join(base, name, 'mod.rs')]
-        out.extend(c for c in cands if os.path.isfile(c))
-    return out
-
-def path_attr_children(path, src, t, spans, whole):
-    """#[path = "x.rs"] mod y; inside test code: the string is masked in t, so read it from src at the same offset"""
-    out, inline = [], inline_modules(t)
-    for m in re.finditer(r'#\[\s*path\s*=\s*("[^"]*")\s*\]\s*(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+\w+\s*;', src):
-        if t[m.start():m.start() + 2] != '#[':
-            continue  # inside a comment or string literal: not compiled
-        if whole or any(a <= m.start() < b for a, b in spans):
+        enclosing = [n for a, b, n in sorted(inline) if a < m.start(2) < b]
+        pm = re.search(r'#\[\s*path\s*=\s*"([^"]*)"\s*\]', src[m.start(1):m.end(1)])
+        if pm:
             # top level: relative to this file's directory; inside inline modules: to their module directory
-            enclosing = [n for a, b, n in sorted(inline) if a < m.start() < b]
-            base = os.path.join(module_dir(path), *enclosing) if enclosing else os.path.dirname(path)
-            c = os.path.normpath(os.path.join(base, m.group(1).strip('"')))
-            if os.path.isfile(c):
-                out.append(c)
+            base = os.path.join(sub, *enclosing) if enclosing else os.path.dirname(path)
+            cands = [os.path.normpath(os.path.join(base, pm.group(1)))]
+        else:
+            base = os.path.join(sub, *enclosing)
+            cands = [os.path.join(base, name + '.rs'), os.path.join(base, name, 'mod.rs')]
+        out.extend(c for c in cands if os.path.isfile(c))
     return out
 
 def include_children(path, src, t, spans, whole):
@@ -972,7 +966,7 @@ def scan(path, whole):
             seen.add(m.start())
             n = t.count('\n', 0, m.start()) + 1
             hits.append(f'{os.path.relpath(path, root)}:{n}: {src.split(chr(10))[n - 1].strip()[:100]}')
-    for child in mod_children(path, t, spans, whole) + path_attr_children(path, src, t, spans, whole) \
+    for child in mod_children(path, src, t, spans, whole) \
             + include_children(path, src, t, spans, whole):
         scan(child, True)
 
@@ -1109,9 +1103,12 @@ mk rnd-root; mkdir -p "$CAN/rnd-root/custom"; printf '\n[lib]\npath = "custom/ro
 run C134 canary-unseeded-random-declared-lib-root-child fail 'custom/helper.rs:2: ' "$CAN/rnd-root" seeded_rng_gate "$CAN/rnd-root"
 mk rnd-arr; printf '\n#[cfg(test)]\nfn canary_bytes() -> [u8; 32] {\n    rand::random()\n}\n' >> "$CAN/rnd-arr/src/lib.rs"
 run C135 canary-unseeded-random-array-return-test-helper fail 'src/lib.rs:[0-9]+: rand::random\(\)' "$CAN/rnd-arr" seeded_rng_gate "$CAN/rnd-arr"
+# C136 (Codex P2 on #102): #[path] before #[cfg(test)] on the same module declaration
+mk rnd-pord; printf '\n#[path = "canary_custom.rs"]\n#[cfg(test)]\nmod canary_helper;\n' >> "$CAN/rnd-pord/src/lib.rs"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-pord/src/canary_custom.rs"
+run C136 canary-unseeded-random-path-attr-before-cfg-test fail 'src/canary_custom.rs:2: ' "$CAN/rnd-pord" seeded_rng_gate "$CAN/rnd-pord"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
-mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"
+mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -2223,7 +2220,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..135} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..136} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..135} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..136} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
