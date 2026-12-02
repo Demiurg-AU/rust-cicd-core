@@ -846,7 +846,7 @@ CARGO_TARGET_DIR="$CAN/bench/target" run C113 canary-release-tests-run-benches f
 mk rnd-src; printf '\n#[cfg(test)]\nmod canary_rnd {\n    #[test]\n    fn canary_random() {\n        let x: u64 = rand::random();\n        assert!(x == x);\n    }\n}\n' >> "$CAN/rnd-src/src/lib.rs"
 run C122 canary-unseeded-random-in-src-test fail '^RANDOM unseeded randomness in test code' "$CAN/rnd-src" seeded_rng_gate "$CAN/rnd-src"
 mk rnd-tests; mkdir -p "$CAN/rnd-tests/tests"; printf '#[test]\nfn canary_thread_rng() {\n    let _r = rand::thread_rng();\n}\n' > "$CAN/rnd-tests/tests/canary_rnd.rs"
-run C123 canary-unseeded-random-in-tests-dir fail 'tests/canary_rnd.rs:2: ' "$CAN/rnd-tests" seeded_rng_gate "$CAN/rnd-tests"
+run C123 canary-unseeded-random-in-tests-dir fail 'tests/canary_rnd.rs:3: ' "$CAN/rnd-tests" seeded_rng_gate "$CAN/rnd-tests"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
     return 1;

@@ -113,6 +113,7 @@ copy a pilot and change two lines. (`CRATE_NAME` stays `humantime` here, so the 
 
 ```sh
 git clone --single-branch -b pilot/humantime-fixes https://github.com/Demiurg-AU/rust-cicd-core ../humantime-r4
+git -C ../humantime-r4 checkout -q 76af4738e7ddbab884b68c46ee82a0810adc3506
 git -C ../humantime-r4 -c user.name=demo -c user.email=demo@example.invalid am "$PWD/docs/experiments/evidence/variants/R4.patch"
 cp -r pilots/humantime pilots/humantime-r4
 sed -i "s#^CRATE_URL=.*#CRATE_URL=$(cd ../humantime-r4 && pwd)#; s#^CRATE_SHA=.*#CRATE_SHA=$(git -C ../humantime-r4 rev-parse HEAD)#" pilots/humantime-r4/pilot.env
@@ -140,7 +141,9 @@ the first surviving mutant; `S1d-mutation.log` lists all of them: 15 or 16 in th
 
 Why 15 or 16: `src/date.rs:311:16` is caught only by humantime's two unseeded random tests, about 69 % of runs
 ([#82](https://github.com/Demiurg-AU/rust-cicd-core/issues/82)). In your crate, seed random tests or add a test for
-the boundary case; otherwise S1d can pass on one run and fail on the next for the same commit.
+the boundary case; otherwise S1d can pass on one run and fail on the next for the same commit. From the release after
+v0.3.2, gate S1j fails tests that draw unseeded randomness, and the pilot crate's random tests are seeded (`04222f5`):
+S1d on R4 then reports the same 15 surviving mutants in every run.
 
 ## 5. Re-run a failed check
 
