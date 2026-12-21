@@ -1176,7 +1176,8 @@ def closure_shadowed(t, blocks, lo, m):
     expression up to the first , ; or unmatched closing bracket (Codex P2 on #102)"""
     # also a match arm's closure `pat => |name: T| ..` (Codex P2 on #102)
     # and an async closure `async |name: T| ..` (Codex P2 on #102)
-    for cm in re.finditer(r'(?:(?<=[=(,{;\[])|(?<==>)|\bmove\b|\breturn\b|\basync\b)\s*\|([^|]*)\|', t[lo:m.start()]):
+    # and a borrowed closure `&|name: T| ..` / `&mut |name: T| ..` (Codex P2 on #102)
+    for cm in re.finditer(r'(?:(?<=[=(,{;\[&])|(?<==>)|\bmove\b|\breturn\b|\basync\b|\bmut\b)\s*\|([^|]*)\|', t[lo:m.start()]):
         if not param_binds(cm.group(1), m.group(1), typed=False):
             continue
         k = lo + cm.end()
@@ -2148,6 +2149,7 @@ printf '\n#[cfg(test)]\nmod canary_arm_direct {\n    #[allow(unused_imports)]\n 
 printf '\n#[cfg(test)]\nmod canary_arm_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_arm_closure_param() {\n        let apply: fn(fn() -> u64) -> u64 = match true {\n            true => |draw: fn() -> u64| draw(),\n            false => |draw: fn() -> u64| draw(),\n        };\n        assert_eq!(apply(|| 42), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_async_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_async_param() {\n        let apply = async |draw: fn() -> u64| draw();\n        let _ = apply(|| 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_turbofish_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    fn pair<A, B>(_: A, b: B) -> B {\n        b\n    }\n    #[test]\n    fn canary_generic_comma() {\n        let apply = |draw: fn() -> u64| pair::<u8, u64>(0, draw());\n        let _ = apply(|| 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+printf '\n#[cfg(test)]\nmod canary_borrowed_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_borrowed_param() {\n        let apply = &|draw: fn() -> u64| draw();\n        assert_eq!(apply(|| 42), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
