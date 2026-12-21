@@ -1190,6 +1190,17 @@ def closure_shadowed(t, blocks, lo, m):
             continue
         depth, j = 0, k
         while j < m.start():
+            # a turbofish's generic arguments are one unit: the comma in pair::<u8, u64>(..) ends nothing
+            # (Codex P2 on #102)
+            tf = re.match(r'::\s*<', t[j:j + 40])
+            if tf:
+                g, j = 1, j + tf.end()
+                while j < m.start() and g:
+                    if t[j] == '<': g += 1
+                    elif t[j] == '>' and t[j - 1] != '-': g -= 1
+                    elif t[j] in ';{}': break
+                    j += 1
+                continue
             if t[j] in '([{': depth += 1
             elif t[j] in ')]}':
                 if depth == 0: break
@@ -2130,6 +2141,7 @@ printf '\n#[cfg(test)]\nmod canary_arm_struct {\n    #[allow(unused_imports)]\n 
 printf '\n#[cfg(test)]\nmod canary_arm_direct {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    struct Config {\n        draw: fn() -> u64,\n    }\n    #[test]\n    fn canary_arm_direct_struct() {\n        match (Config { draw: || 42 }) {\n            Config { draw } => assert_eq!(draw(), 42),\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_arm_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_arm_closure_param() {\n        let apply: fn(fn() -> u64) -> u64 = match true {\n            true => |draw: fn() -> u64| draw(),\n            false => |draw: fn() -> u64| draw(),\n        };\n        assert_eq!(apply(|| 42), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_async_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_async_param() {\n        let apply = async |draw: fn() -> u64| draw();\n        let _ = apply(|| 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+printf '\n#[cfg(test)]\nmod canary_turbofish_closure {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    fn pair<A, B>(_: A, b: B) -> B {\n        b\n    }\n    #[test]\n    fn canary_generic_comma() {\n        let apply = |draw: fn() -> u64| pair::<u8, u64>(0, draw());\n        let _ = apply(|| 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
