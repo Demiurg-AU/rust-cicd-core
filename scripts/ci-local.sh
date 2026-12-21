@@ -1141,7 +1141,7 @@ def param_shadowed(t, blocks, lo, m):
 
 def pattern_shadowed(t, blocks, lo, m):
     """`for pat in ..`, `if let pat = ..`, `while let pat = ..` bind the names of pat in their body (Codex P2 on #102)"""
-    for pm in re.finditer(r'\b(?:for\s+(?P<f>[^{};]*?)\s+in\b|(?:if|while)\s+let\s+(?P<l>[^{};=]*?)\s*=(?![=>]))',
+    for pm in re.finditer(r'\b(?:for\s+(?P<f>[^{};]*?)\s+in\b|(?:(?:if|while)\s+|&&\s*)let\s+(?P<l>[^{};=]*?)\s*=(?![=>]))',
                           t[lo:m.start()]):
         pat = pm.group('f') if pm.group('f') is not None else pm.group('l')
         if not param_binds(pat, m.group(1), typed=False):
@@ -1231,8 +1231,8 @@ def shadowed(t, blocks, lo, m):
         return True
     for lm in re.finditer(r'\blet\b', t[lo:m.start()]):
         at = lo + lm.start()
-        if re.search(r'\b(?:if|while)\s*$', t[lo:at]):
-            continue  # `if let` / `while let` bind in their branch only (pattern_shadowed) (Codex P2 on #102)
+        if re.search(r'(?:\b(?:if|while)|&&)\s*$', t[lo:at]):
+            continue  # `if let` / `while let` / `.. && let` bind in their branch only (pattern_shadowed) (Codex P2 on #102)
         # the pattern runs to its top-level `=` (or ;): `let (name,) = ..` and `let S { name, .. } = ..` bind too
         # (Codex P2 on #102)
         depth, e = 0, lo + lm.end()
@@ -1404,7 +1404,11 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset()):
             # The let's own block must still be open at the call: a binding inside an inner { } that has closed no
             # longer shadows (Codex P2 on #102)
             # (only for unqualified names: a local cannot shadow super::name(), the supq patterns after the imports)
-            if 0 < k <= len(imports) and re.fullmatch(r'\w+', m.group(1) or '') and shadowed(t, blocks, lo, m):
+            # bare built-in names of the global pattern (thread_rng, OsRng) are shadowed the same way (Codex P2 on #102)
+            if k <= len(imports) and re.fullmatch(r'\w+', m.group(1) or '') and shadowed(t, blocks, lo, m):
+                continue
+            # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use
+            if re.fullmatch(r'\w+', m.group(1) or '') and re.match(r'\s*:(?!:)', t[m.end():]):
                 continue
             # a name inside a binding pattern (`let (a, name) =`, `for name in`, `if let Some(name) =`) is bound there,
             # not used (Codex P2 on #102)
@@ -1720,6 +1724,9 @@ run C180 canary-unseeded-getrandom-crate-alias fail 'tests/canary_getrandom_alia
 # C181 (Codex P2 on #102): an example with test = true and harness = false runs its main under cargo test (S1f)
 mk rnd-exnoh; mkdir -p "$CAN/rnd-exnoh/examples"; printf '\n[[example]]\nname = "canary_noharness"\ntest = true\nharness = false\n' >> "$CAN/rnd-exnoh/Cargo.toml"; printf 'fn main() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-exnoh/examples/canary_noharness.rs"
 run C181 canary-unseeded-random-harness-free-example fail 'examples/canary_noharness.rs:2: ' "$CAN/rnd-exnoh" seeded_rng_gate "$CAN/rnd-exnoh"
+# C182 (Codex P2 on #102): a binding after `&&` in a let-chain ends with its branch; a later call is the import again
+mk rnd-chainlet; mkdir -p "$CAN/rnd-chainlet/tests"; printf 'use rand::random as canary_draw;\n#[test]\nfn canary_chain_let_scope() {\n    if true && let Some(canary_draw) = Some(42) {\n        assert_eq!(canary_draw, 42);\n    }\n    let _ = ();\n    let _: u64 = canary_draw();\n}\n' > "$CAN/rnd-chainlet/tests/canary_chain_let_scope.rs"
+run C182 canary-unseeded-random-after-let-chain-branch fail 'tests/canary_chain_let_scope.rs:8: ' "$CAN/rnd-chainlet" seeded_rng_gate "$CAN/rnd-chainlet"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -1733,6 +1740,7 @@ printf '\n#[cfg(test)]\nmod canary_arms {\n    #[allow(unused_imports)]\n    use
 printf '\n#[cfg(test)]\nmod canary_guards {\n    #[allow(unused_imports)]\n    use rand::random as canary_gdraw;\n    #[test]\n    fn canary_match_guard() {\n        let callback: Option<fn() -> u64> = Some(|| 42);\n        match callback {\n            Some(canary_gdraw) if canary_gdraw() == 42 => (),\n            _ => (),\n        }\n        match 1 {\n            0 => (),\n            _ => match callback {\n                Some(canary_gdraw) if canary_gdraw() > 0 => (),\n                _ => (),\n            },\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_destructure {\n    #[allow(unused_imports)]\n    use rand::random as canary_ddraw;\n    #[test]\n    fn canary_tuple_let() {\n        let (canary_ddraw,) = (|| 42u64,);\n        assert_eq!(canary_ddraw(), 42);\n    }\n    #[test]\n    fn canary_fastrand_glob_seeded() {\n        use fastrand::*;\n        let mut g = Rng::with_seed(7);\n        let _ = g.u8(..);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(test)]\nmod canary_letchain {\n    #[allow(unused_imports)]\n    use rand::random as canary_cdraw;\n    #[test]\n    fn canary_let_chain() {\n        if let Some(canary_cdraw) = Some(|| 42u64) && canary_cdraw() == 42 {\n            assert_eq!(canary_cdraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+printf '\n#[cfg(test)]\nmod canary_bare_param {\n    #[allow(unused_imports)]\n    use rand::thread_rng;\n    fn apply(thread_rng: fn() -> u64) -> u64 {\n        thread_rng()\n    }\n    #[test]\n    fn canary_bare_builtin_param() {\n        assert_eq!(apply(|| 42), 42);\n        if true && let Some(f) = Some(|| 1u64) {\n            assert_eq!(f(), 1);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -2844,7 +2852,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..181} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..182} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..181} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..182} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
