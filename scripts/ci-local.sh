@@ -1061,8 +1061,11 @@ def path_choice(pm):
     cm = re.match(r'#\[\s*cfg_attr\s*\((.*)\)\s*\]$', pm.group(0), re.S) if pm else None
     if not cm:
         return 'override'
-    pred = top_level_args(cm.group(1))[0]
-    if is_test_attr('#[cfg(' + pred + ')]'):
+    pred = top_level_args(cm.group(1))[0].strip()
+    # only a predicate sure to hold under test (`test`, `any(.., test, ..)`) selects the override alone; a conjunction
+    # with features (`all(test, feature = "x")`) may be off, so both files are scanned (Codex P2 on #102)
+    am = re.fullmatch(r'any\s*\((.*)\)', pred, re.S)
+    if pred == 'test' or (am and any(x.strip() == 'test' for x in top_level_args(am.group(1)))):
         return 'override'
     if re.search(r'\bnot\s*\([^)]*\btest\b', pred):
         return 'default'
@@ -1171,10 +1174,13 @@ def param_shadowed(t, blocks, lo, m):
 
 def pattern_shadowed(t, blocks, lo, m):
     """`for pat in ..`, `if let pat = ..`, `while let pat = ..` bind the names of pat in their body (Codex P2 on #102)"""
-    for pm in re.finditer(r'\b(?:for\s+(?!<)(?P<f>[^{};=]*?)\s+in\b|(?P<l>(?:(?:if|while)\s+|&&\s*)let\s+))',
-                          t[lo:m.start()]):
+    for pm in re.finditer(r'\b(?:(?P<f>for\s+(?!<))|(?P<l>(?:(?:if|while)\s+|&&\s*)let\s+))', t[lo:m.start()]):
         if pm.group('f') is not None:
-            pat, after = pm.group('f'), lo + pm.end()
+            # a loop pattern may hold braces (`for Config { draw } in ..`): up to its top-level `in` (Codex P2 on #102)
+            k = for_pattern_end(t, lo + pm.end())
+            if k < 0:
+                continue
+            pat, after = t[lo + pm.end():k], k + 2
         else:
             # a let pattern may hold braces (`Some(Config { draw })`): up to its top-level `=` (Codex P2 on #102)
             eq = let_pattern_end(t, lo + pm.end())
@@ -1190,6 +1196,25 @@ def pattern_shadowed(t, blocks, lo, m):
         if pm.group('l') is not None and m.start() < body and '&&' in t[after:m.start()]:
             return True
     return False
+
+def for_pattern_end(t, k):
+    """offset of the top-level `in` ending the for-loop pattern that starts at k, or -1: a `;` (at any depth: no
+    pattern holds one, an impl body does), an unmatched closing bracket, or `impl .. for Type {` comes first"""
+    if re.search(r'\bimpl\b[^;{}]*$', t[max(0, k - 300):k]):
+        return -1
+    depth = 0
+    while k < len(t):
+        ch = t[k]
+        if ch == ';': return -1
+        if ch in '([{': depth += 1
+        elif ch in ')]}':
+            if depth == 0: return -1
+            depth -= 1
+        elif depth == 0 and t.startswith('in', k) and not (t[k - 1:k].isalnum() or t[k - 1:k] == '_') \
+                and not (t[k + 2:k + 3].isalnum() or t[k + 2:k + 3] == '_'):
+            return k
+        k += 1
+    return -1
 
 def let_pattern_end(t, k):
     """offset of the top-level `=` (not ==, =>, <=, >=, !=) ending the let pattern that starts at k, or -1 when a
@@ -1475,6 +1500,9 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset()):
             # a let pattern with braces (`if let Some(Config { draw }) =`) binds its names too (Codex P2 on #102)
             w = max(lo, m.start() - 400)
             if any(m.start() < let_pattern_end(t, w + lm.end()) for lm in re.finditer(r'\blet\s+', t[w:m.start()])):
+                continue
+            # so does a loop pattern with braces (`for Config { draw } in ..`) (Codex P2 on #102)
+            if any(m.start() < for_pattern_end(t, w + fm.end()) for fm in re.finditer(r'\bfor\s+(?!<)', t[w:m.start()])):
                 continue
             # a declaration `fn name(` (a method or helper of the same name) is not a use of the import (Codex P2 on #102)
             if re.search(r'\bfn\s+$', t[max(0, m.start() - 16):m.start()]):
@@ -1809,6 +1837,9 @@ run C188 canary-unseeded-random-inline-cfg-attr-path fail 'src/canary_unit/canar
 # C189 (Codex P2 on #102): `for<'a> fn(..)` in a type is a higher-ranked binder, not a loop pattern
 mk rnd-hrtb; mkdir -p "$CAN/rnd-hrtb/tests"; printf '#[test]\nfn canary_hrtb() {\n    let canary_cb: for /* canary */ <'\''a> fn(&'\''a u64) -> u64 = |_| rand::random();\n    let _ = canary_cb(&0);\n}\n' > "$CAN/rnd-hrtb/tests/canary_hrtb.rs"
 run C189 canary-unseeded-random-after-higher-ranked-binder fail 'tests/canary_hrtb.rs:3: ' "$CAN/rnd-hrtb" seeded_rng_gate "$CAN/rnd-hrtb"
+# C190 (Codex P2 on #102): `cfg_attr(all(test, feature = ..), path = ..)` may be off under test: the default file counts
+mk rnd-cfgall; printf '\n#[cfg(test)]\n#[cfg_attr(all(test, feature = "canary_alternate"), path = "canary_alternate.rs")]\nmod canary_unit;\n' >> "$CAN/rnd-cfgall/src/lib.rs"; printf 'pub fn canary_draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-cfgall/src/canary_unit.rs"
+run C190 canary-unseeded-random-cfg-attr-feature-conjunction fail 'src/canary_unit.rs:2: ' "$CAN/rnd-cfgall" seeded_rng_gate "$CAN/rnd-cfgall"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -1826,6 +1857,7 @@ printf '\n#[cfg(test)]\nmod canary_bare_param {\n    #[allow(unused_imports)]\n 
 printf '\n#[cfg(not(any(test, feature = "canary_production")))]\npub fn canary_prod_only() -> u64 {\n    rand::random()\n}\n#[cfg(test)]\nmod canary_methods {\n    struct Fixed;\n    impl Fixed {\n        fn thread_rng(&self) -> u64 {\n            42\n        }\n    }\n    #[test]\n    fn canary_method_call() {\n        assert_eq!(Fixed.thread_rng(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 printf '\n#[cfg(feature = "canary_never")]\n#[cfg_attr(test, path = "canary_never.rs")]\nmod canary_prod_mod;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'pub fn canary_prod_draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_prod_mod.rs"
 printf '\n#[cfg(test)]\nmod canary_struct_pat {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    struct Config {\n        draw: fn() -> u64,\n    }\n    #[test]\n    fn canary_struct_pattern() {\n        if let Some(Config { draw }) = Some(Config { draw: || 42 }) {\n            assert_eq!(draw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+printf '\n#[cfg(test)]\nmod canary_loop_pat {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    struct Config {\n        draw: fn() -> u64,\n    }\n    #[test]\n    fn canary_loop_struct_pattern() {\n        for Config { draw } in [Config { draw: || 42 }] {\n            assert_eq!(draw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -2937,7 +2969,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..189} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..190} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..189} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..190} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
