@@ -464,7 +464,7 @@ def is_spec(rel):
 JUDGE = r"\b(test|debug_assertions|kani|fuzzing|clippy|miri|coverage)\b"
 CFG = re.compile(r"(#!?\[\s*cfg(_attr)?\s*\(|\bcfg!\s*\()")
 ALLOWED_ATTR = re.compile(r"^\s*#\[\s*cfg\s*\(\s*(test|kani)\s*\)\s*\]\s*$")
-MOD = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+\w+")
+MOD = re.compile(r"^\s*(pub(\([^)]*\))?\s+)?mod\s+(?:r#)?\w+")
 ENVLIT = re.compile(r'"(CARGO_[A-Z0-9_]*|RUST_TEST[A-Z0-9_]*)"')
 def rust_blank(text):
     """Rust lexing just far enough to blank comments (nested /* */ too), string, byte, raw-string and char
@@ -914,7 +914,7 @@ ENTROPY_GLOB = {'getrandom': ('fill', 'fill_uninit', 'getrandom', 'u32', 'u64'),
 def module_blocks(t):
     """(start, end) of every inline `mod name { .. }` body"""
     out = []
-    for im in re.finditer(r'\bmod\s+\w+\s*\{', t):
+    for im in re.finditer(r'\bmod\s+(?:r#)?\w+\s*\{', t):
         depth, k = 0, im.end() - 1
         while k < len(t):
             if t[k] == '{': depth += 1
@@ -1075,7 +1075,7 @@ def inline_modules(t, src=None):
     """(start, end, dir) of every inline `mod name { .. }`: a child declared inside it lives under name/, or under the
     directory a #[path = ".."] on the inline module names (read from src; the string is masked in t)"""
     inline = []
-    for im in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(\w+)\s*\{', t):
+    for im in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?\bmod\s+(?:r#)?(\w+)\s*\{', t):
         depth, k = 0, im.end() - 1
         while k < len(t):
             if t[k] == '{': depth += 1
@@ -1117,7 +1117,8 @@ def mod_children(path, src, t, spans, whole):
     A #[path = ".."] among the declaration's attributes, in any order, replaces the default x.rs / x/mod.rs; its string
     is masked in t, so it is read from src at the same offset (the attributes were matched in t: code, not comments)."""
     out, sub, inline = [], module_dir(path), inline_modules(t, src)
-    for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(\w+)\s*;', t):
+    # `mod r#type;` loads type.rs: the raw prefix is no part of the file name (Codex P2 on #102)
+    for m in re.finditer(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?mod\s+(?:r#)?(\w+)\s*;', t):
         # the module name lies inside the test item even when #[path] comes before #[cfg(test)]. A module declared
         # outside test code is followed too (Codex P2 on #102: under a custom [lib] path no directory walk reaches it),
         # but only its test-marked items are scanned
@@ -1308,7 +1309,13 @@ def item_shadowed(t, blocks, m, known=frozenset()):
         if am and any(not re.fullmatch(r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]', a.strip())
                       for a in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
             return False
-        return all(a < pos < b for a, b in mods)
+        if not all(a < pos < b for a, b in mods):
+            return False
+        # an outer item or import does not reach past a more local RNG import of the same name: a root `fn draw`
+        # vs `use rand::random as draw;` inside the test body (Codex P2 on #102)
+        a = max(((a, b) for a, b in blocks if a < pos < b), default=(-1, len(t)))[0]
+        return a >= rng_lo
+    rng_lo = max((a for a, b, ns in imported_unseeded(t) if 0 < a < m.start() < b and m.group(1) in ns), default=-1)
     for fm in re.finditer(r'\b(?:fn|const|static(?:\s+mut)?)\s+' + re.escape(m.group(1)) + r'\b', t):
         a, b = max(((a, b) for a, b in blocks if a < fm.start() < b), default=(-1, len(t)))
         if a >= 0 and re.search(r'\b(?:impl|trait)\b[^;{}]*$', t[max(0, a - 300):a]):
@@ -2082,6 +2089,12 @@ run C207 canary-unseeded-random-cfg-gated-shadow fail 'tests/canary_cfg_item.rs:
 # C208 (Codex P2 on #102): a #[path] module file's own `mod x;` lies beside it, not under its stem
 mk rnd-pathkid; mkdir -p "$CAN/rnd-pathkid/src/canary_support"; printf '\n#[cfg(test)]\n#[path = "canary_support/canary_custom.rs"]\nmod canary_unit;\n' >> "$CAN/rnd-pathkid/src/lib.rs"; printf 'mod canary_helper;\n#[test]\nfn canary_check() {\n    let _ = canary_helper::canary_value();\n}\n' > "$CAN/rnd-pathkid/src/canary_support/canary_custom.rs"; printf 'pub fn canary_value() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-pathkid/src/canary_support/canary_helper.rs"
 run C208 canary-unseeded-random-path-module-child fail 'src/canary_support/canary_helper.rs:2: ' "$CAN/rnd-pathkid" seeded_rng_gate "$CAN/rnd-pathkid"
+# C209 (Codex P2 on #102): an outer item does not shadow a more local RNG import of the same name
+mk rnd-innerimp; mkdir -p "$CAN/rnd-innerimp/tests"; printf '#[allow(dead_code)]\nfn canary_draw() -> u64 {\n    42\n}\n#[test]\nfn canary_check() {\n    use rand::random as canary_draw;\n    let _: u64 = canary_draw();\n}\n' > "$CAN/rnd-innerimp/tests/canary_inner_import.rs"
+run C209 canary-unseeded-random-inner-import fail 'tests/canary_inner_import.rs:8: ' "$CAN/rnd-innerimp" seeded_rng_gate "$CAN/rnd-innerimp"
+# C210 (Codex P2 on #102): `mod r#type;` loads type.rs with its test context
+mk rnd-rawmod; printf '\n#[cfg(test)]\nmod r#type;\n' >> "$CAN/rnd-rawmod/src/lib.rs"; printf 'fn canary_value() -> u64 {\n    rand::random()\n}\n#[test]\nfn canary_check() {\n    let _ = canary_value();\n}\n' > "$CAN/rnd-rawmod/src/type.rs"
+run C210 canary-unseeded-random-raw-module fail 'src/type.rs:2: ' "$CAN/rnd-rawmod" seeded_rng_gate "$CAN/rnd-rawmod"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3218,7 +3231,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..208} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..210} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..208} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..210} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
