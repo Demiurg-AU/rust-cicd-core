@@ -1339,16 +1339,25 @@ def param_binds(params, name, typed=True):
             return True
     return False
 
+CLOSURES = {}
 def closure_shadowed(t, blocks, lo, m):
     """a closure parameter `|name| ..` / `|name: T| ..` binds the name in that closure's body: a { } block, or the
     expression up to the first , ; or unmatched closing bracket (Codex P2 on #102)"""
     # also a match arm's closure `pat => |name: T| ..` (Codex P2 on #102)
     # and an async closure `async |name: T| ..` (Codex P2 on #102)
     # and a borrowed closure `&|name: T| ..` / `&mut |name: T| ..` (Codex P2 on #102)
-    for cm in re.finditer(r'(?:(?<=[=(,{;\[&])|(?<==>)|\bmove\b|\breturn\b|\basync\b|\bmut\b)\s*\|([^|]*)\|', t[lo:m.start()]):
-        if not param_binds(cm.group(1), m.group(1), typed=False):
+    # the closure heads are indexed once per text, not rescanned from lo for every reference (Codex P2 on #102)
+    if t not in CLOSURES:
+        CLOSURES[t] = [(cm.start(), cm.end(), cm.group(1)) for cm in re.finditer(
+            r'(?:(?<=[=(,{;\[&])|(?<==>)|\bmove\b|\breturn\b|\basync\b|\bmut\b)\s*\|([^|]*)\|', t)]
+    for cs, ce, params in CLOSURES[t]:
+        if cs < lo:
             continue
-        k = lo + cm.end()
+        if ce > m.start():
+            break
+        if not param_binds(params, m.group(1), typed=False):
+            continue
+        k = ce
         while k < len(t) and t[k] in ' \t\n':
             k += 1
         if t.startswith('->', k):  # |x| -> T { .. }: the body is the block
@@ -1380,38 +1389,57 @@ def closure_shadowed(t, blocks, lo, m):
             return True
     return False
 
+FN_PARAMS = {}
 def param_shadowed(t, blocks, lo, m):
     """a parameter `name: T` of an enclosing fn binds the name throughout that fn's body (Codex P2 on #102)"""
-    for fm in re.finditer(r'\bfn\s+\w+\s*(?:<[^{;]*?>\s*)?\(', t[lo:m.start()]):
-        depth, k = 1, lo + fm.end()
-        while k < m.start() and depth:
-            if t[k] in '([{': depth += 1
-            elif t[k] in ')]}': depth -= 1
-            k += 1
-        if depth or not param_binds(t[lo + fm.end():k - 1], m.group(1)):
-            continue
-        body = item_end(t, k)  # past the return type and where clause; a fn without a body (;) has none
-        if body >= len(t) or t[body] != '{':
+    # the fns whose parameters bind the name are indexed once per text and name (Codex P2 on #102)
+    key = (t, m.group(1))
+    if key not in FN_PARAMS:
+        got = []
+        for fm in re.finditer(r'\bfn\s+\w+\s*(?:<[^{;]*?>\s*)?\(', t):
+            depth, k = 1, fm.end()
+            while k < len(t) and depth:
+                if t[k] in '([{': depth += 1
+                elif t[k] in ')]}': depth -= 1
+                k += 1
+            if depth or not param_binds(t[fm.end():k - 1], m.group(1)):
+                continue
+            body = item_end(t, k)  # past the return type and where clause; a fn without a body (;) has none
+            if body >= len(t) or t[body] != '{':
+                continue
+            got.append((fm.start(), k, body))
+        FN_PARAMS[key] = got
+    for fs, k, body in FN_PARAMS[key]:
+        if fs < lo or k > m.start():
             continue
         if any(a == body and a < m.start() < b for a, b in blocks):
             return True
     return False
 
+PAT_HEADS = {}
 def pattern_shadowed(t, blocks, lo, m):
     """`for pat in ..`, `if let pat = ..`, `while let pat = ..` bind the names of pat in their body (Codex P2 on #102)"""
-    for pm in re.finditer(r'\b(?:(?P<f>for\s+(?!<))|(?P<l>(?:(?:if|while)\s+|&&\s*)let\s+))', t[lo:m.start()]):
-        if pm.group('f') is not None:
+    # the pattern heads are indexed once per text (Codex P2 on #102)
+    if t not in PAT_HEADS:
+        PAT_HEADS[t] = [(pm.start(), pm.end(), pm.group('l') is not None) for pm in re.finditer(
+            r'\b(?:(?P<f>for\s+(?!<))|(?P<l>(?:(?:if|while)\s+|&&\s*)let\s+))', t)]
+    for ps, pe, is_let in PAT_HEADS[t]:
+        if ps < lo:
+            continue
+        if pe > m.start():
+            break
+        if not is_let:
             # a loop pattern may hold braces (`for Config { draw } in ..`): up to its top-level `in` (Codex P2 on #102)
-            k = for_pattern_end(t, lo + pm.end())
+            k = for_pattern_end(t, pe)
             if k < 0:
                 continue
-            pat, after = t[lo + pm.end():k], k + 2
+            pat, after = t[pe:k], k + 2
         else:
             # a let pattern may hold braces (`Some(Config { draw })`): up to its top-level `=` (Codex P2 on #102)
-            eq = let_pattern_end(t, lo + pm.end())
+            eq = let_pattern_end(t, pe)
             if eq < 0:
                 continue
-            pat, after = t[lo + pm.end():eq], eq + 1
+            pat, after = t[pe:eq], eq + 1
         if not param_binds(pat, m.group(1), typed=False):
             continue
         body = cond_body(t, after)
@@ -1420,7 +1448,7 @@ def pattern_shadowed(t, blocks, lo, m):
         # a let-chain `if let pat = e && cond {`: pat binds in the later operands too (Codex P2 on #102)
         # the && must separate the chain's operands at top level: one inside the initializer's own brackets
         # (`= (a && b).then(|| draw())`) does not bring the binding into scope (Codex P2 on #102)
-        if pm.group('l') is not None and m.start() < body and top_level_and(t, after, m.start()):
+        if is_let and m.start() < body and top_level_and(t, after, m.start()):
             return True
     return False
 
@@ -1763,21 +1791,39 @@ def shadowed(t, blocks, lo, m, known=frozenset()):
     if param_shadowed(t, blocks, lo, m) or closure_shadowed(t, blocks, lo, m) or pattern_shadowed(t, blocks, lo, m) \
             or arm_shadowed(t, blocks, lo, m) or item_shadowed(t, blocks, m, known, lo):
         return True
-    for lm in re.finditer(r'\blet\b', t[lo:m.start()]):
-        at = lo + lm.start()
-        if re.search(r'(?:\b(?:if|while)|&&)\s*$', t[lo:at]):
+    for at, k, ha, hb in let_bindings(t, m.group(1)):
+        if at >= m.start():
+            break
+        if at >= lo and k < m.start() and ha < m.start() < hb:
+            return True
+    return False
+
+LETS = {}
+def let_bindings(t, name):
+    """[(let offset, end of its statement)] for each complete `let` in t whose pattern binds name, indexed once per
+    text and name so a reference does not rescan every earlier prefix (Codex P2 on #102)"""
+    key = (t, name)
+    if key in LETS:
+        return LETS[key]
+    out = []
+    for lm in re.finditer(r'\blet\b', t):
+        at = lm.start()
+        j = at
+        while j > 0 and t[j - 1].isspace():
+            j -= 1
+        if re.search(r'(?:(?<!\w)(?:if|while)|&&)$', t[max(0, j - 6):j]):
             continue  # `if let` / `while let` / `.. && let` bind in their branch only (pattern_shadowed) (Codex P2 on #102)
         # the pattern runs to its top-level `=` (or ;): `let (name,) = ..` and `let S { name, .. } = ..` bind too
         # (Codex P2 on #102)
-        depth, e = 0, lo + lm.end()
-        while e < m.start():
+        depth, e = 0, lm.end()
+        while e < len(t):
             c = t[e]
             if c in '([{': depth += 1
             elif c in ')]}': depth -= 1
             elif depth == 0 and (c == ';' or (c == '=' and t[e + 1:e + 2] not in ('=', '>') and t[e - 1] not in '<>!=')):
                 break
             e += 1
-        if not param_binds(t[lo + lm.end():e], m.group(1), typed=False):
+        if not param_binds(t[lm.end():e], name, typed=False):
             continue
         # a `let` under a #[cfg(..)] other than cfg(test) may be compiled out and shadows nothing (Codex P2 on #102)
         am = re.search(r'((?:#\[[^\]]*\]\s*)+)$', t[max(0, at - 400):at])
@@ -1785,17 +1831,15 @@ def shadowed(t, blocks, lo, m, known=frozenset()):
                       for a in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
             continue
         # the binding exists after its whole statement: the first ; outside ( ) [ ] { } (Codex P2 on #102)
-        depth, k = 0, lo + lm.end()
-        while k < m.start() and not (depth == 0 and t[k] == ';'):
+        depth, k = 0, lm.end()
+        while k < len(t) and not (depth == 0 and t[k] == ';'):
             if t[k] in '([{': depth += 1
             elif t[k] in ')]}': depth -= 1
             k += 1
-        if k >= m.start():
-            continue
-        holder = max(((a, b) for a, b in blocks if a < at < b), default=(0, len(t)))
-        if holder[0] < m.start() < holder[1]:
-            return True
-    return False
+        ha, hb = max(((a, b) for a, b in brace_blocks(t) if a < at < b), default=(0, len(t)))
+        out.append((at, k, ha, hb))
+    LETS[key] = out
+    return out
 
 def name_pattern(names):
     """an imported unseeded name called (f(), f::<T>()), taken as a value (let g = f; h(f)) (Codex P2 on #102), or a
@@ -1804,13 +1848,26 @@ def name_pattern(names):
     turbofish may nest generics (`draw::<Option<u64>>()`) (Codex P2 on #102)"""
     return re.compile(r'(?<![\w.:])(' + '|'.join(sorted(names)) + r')(?:\s*::\s*<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?(?:\s*\(|(?=\s*(?:[;,)\]}]|\.(?!\.))|\s+as\b))')
 
-def alias_decls(t):
-    """the top-level crate-alias declarations of t (`use rand as entropy;`, `extern crate rand as entropy;`), as text"""
+def alias_decls(t, site=None):
+    """the crate-alias declarations of t (`use rand as entropy;`, `extern crate rand as entropy;`) visible at site, as
+    text: those in a block that encloses site inside its innermost module (Codex P2 on #102), or at the top level when
+    site is None. A compiled-out declaration is left out, since the copy loses its attributes (Codex P2 on #102)."""
     blocks = brace_blocks(t)
-    return '\n'.join([st for pos, st in use_stmts(t) if not any(a < pos < b for a, b in blocks)
+    if site is None:
+        visible = lambda pos: not any(a < pos < b for a, b in blocks)
+    else:
+        mods = [(a, b) for a, b in module_blocks(t) if a < site < b]
+        floor = max(mods)[0] if mods else -1
+        def visible(pos):
+            holder = [(a, b) for a, b in blocks if a < pos < b]
+            if not holder:
+                return floor < 0
+            a, b = max(holder)
+            return a < site < b and a >= floor
+    return '\n'.join([st for pos, st in use_stmts(t) if visible(pos) and not cfg_off(t, pos)
                       and re.search(r'\b(?:rand|fastrand|getrandom)\b', st) and re.search(r'\bas\s+\w+', st)]
                      + [m.group(0) for m in re.finditer(r'\bextern\s+crate\s+(?:rand|fastrand|getrandom)\s+as\s+\w+\s*;', t)
-                        if not any(a < m.start() < b for a, b in blocks)])
+                        if visible(m.start()) and not cfg_off(t, m.start())])
 
 def shared_imports(path, t, seen=None, decls=''):
     """unseeded names imported at the top level of an included file, through nested top-level include!s; decls are
@@ -1837,6 +1894,27 @@ def shared_imports(path, t, seen=None, decls=''):
         except OSError:
             pass
     return got
+
+def memo_text(f, copy):
+    """f(t) memoized by text: these helpers are pure in t, and a reference check would otherwise recompute them for
+    every candidate (quadratic in the test file) (Codex P2 on #102); copy keeps the cached value unshared"""
+    cache = {}
+    def g(t):
+        if t not in cache:
+            cache[t] = f(t)
+        return copy(cache[t])
+    return g
+module_blocks = memo_text(module_blocks, list)
+brace_blocks = memo_text(brace_blocks, list)
+use_stmts = memo_text(use_stmts, list)
+imported_unseeded = memo_text(imported_unseeded, lambda v: [(a, b, set(ns)) for a, b, ns in v])
+_crate_aliases = crate_aliases
+ALIASES = {}
+def crate_aliases(t, blocks, stmts):
+    """memoized by text: blocks and stmts are always brace_blocks(t) and use_stmts(t) (Codex P2 on #102)"""
+    if t not in ALIASES:
+        ALIASES[t] = _crate_aliases(t, blocks, stmts)
+    return list(ALIASES[t])
 
 hits, done = [], set()
 def super_imports(t, parent, lo=0, hi=None, ancestors=()):
@@ -1972,8 +2050,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
             continue
         # only the included file's top-level imports reach the shared scope; a nested `mod m { use .. }` keeps its own.
         # Includes chain: a file included at the top level of an included file shares the same scope
-        holder = [(a, b) for a, b in brace_blocks(t) if a < site < b]
-        got = shared_imports(child, ct, decls='' if holder else alias_decls(t))
+        got = shared_imports(child, ct, decls=alias_decls(t, site))
         if got:  # they reach the include site's innermost block (a module, a fn body, an inner block) (Codex P2 on #102)
             blocks = [(a, b) for a, b in brace_blocks(t) if a < site < b]
             a, b = max(blocks) if blocks else (0, len(t))
@@ -2633,6 +2710,9 @@ run C253 canary-unseeded-random-super-alias-item fail 'tests/canary_super_alias_
 # C254 (Codex P2 on #102): an included file re-imports an RNG item through the includer's crate alias
 mk rnd-incalias; mkdir -p "$CAN/rnd-incalias/tests"; printf 'use entropy::random as draw;\n' > "$CAN/rnd-incalias/tests/rng_imports.inc"; printf 'use rand as entropy;\ninclude!("rng_imports.inc");\n#[test]\nfn canary_check() {\n    let _: u64 = draw();\n}\n' > "$CAN/rnd-incalias/tests/canary_include_alias.rs"
 run C254 canary-unseeded-random-include-alias fail 'tests/canary_include_alias.rs:5: ' "$CAN/rnd-incalias" seeded_rng_gate "$CAN/rnd-incalias"
+# C255 (Codex P2 on #102): an include inside an inline module sees the module's crate alias
+mk rnd-incmodalias; mkdir -p "$CAN/rnd-incmodalias/tests"; printf 'use entropy::random as draw;\n' > "$CAN/rnd-incmodalias/tests/imports.inc"; printf 'mod unit {\n    use rand as entropy;\n    include!("imports.inc");\n    #[test]\n    fn canary_check() {\n        let _: u64 = draw();\n    }\n}\n' > "$CAN/rnd-incmodalias/tests/canary_include_mod_alias.rs"
+run C255 canary-unseeded-random-include-mod-alias fail 'tests/canary_include_mod_alias.rs:6: ' "$CAN/rnd-incmodalias" seeded_rng_gate "$CAN/rnd-incmodalias"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -2695,6 +2775,9 @@ printf '#[cfg(all(test))]\nmod rand {\n    pub fn random() -> u64 {\n        42\
 printf 'mod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(crate::rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_crate_mod_path.rs"
 # Codex P2 on #102: a lint-only cfg_attr cannot remove the shadowing `mod rand`
 printf '#[cfg_attr(test, allow(dead_code))]\nmod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_attr_mod.rs"
+# Codex P2 on #102: a compiled-out crate alias is not forwarded into an included file
+printf 'use entropy::random as draw;\n' > "$CAN/rnd-ok/tests/cfg_alias_imports.inc"
+printf 'mod entropy {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[cfg(not(test))]\nuse rand as entropy;\ninclude!("cfg_alias_imports.inc");\n#[test]\nfn canary_check() {\n    assert_eq!(draw(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_include_cfg_alias.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -3806,7 +3889,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..254} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..255} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..254} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..255} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
