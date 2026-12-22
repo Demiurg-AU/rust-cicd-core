@@ -1546,7 +1546,7 @@ def mod_shadowed(t, blocks, m, head, rng=frozenset(), scope=-1):
                       for x in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
             continue
         return True
-    # a scoped `use crate::fixed as entropy;` (or `use crate::entropy;`) rebinds the leading segment as well, unless it
+    # a scoped `use crate::fixed as entropy;` (or `use crate::entropy;`) anywhere in an enclosing block rebinds the leading segment as well, unless it
     # names an RNG crate itself (Codex P2 on #102)
     for at, st in use_stmts(t):
         # rng: names known to be RNG bindings, so `use super::source as entropy;` re-imports and does not shadow
@@ -1555,7 +1555,8 @@ def mod_shadowed(t, blocks, m, head, rng=frozenset(), scope=-1):
             continue
         holder = [(a, b) for a, b in blocks if a < at < b]
         a, b = max(holder) if holder else (-1, len(t))
-        if not (a < m.start() < b and at < m.start()) or crosses_mod(a, b):
+        # an import is in scope throughout its block, before its own line too (Codex P2 on #102)
+        if not a < m.start() < b or crosses_mod(a, b):
             continue
         am = re.search(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?$', t[max(0, at - 400):at])
         if am and any(not re.fullmatch(r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]', x.strip())
@@ -2357,6 +2358,8 @@ printf '\n#[cfg(test)]\nmod canary_group_mixed {\n    #[allow(unused_imports)]\n
 printf '\n#[test]\nfn canary_local_rand_mod() {\n    mod rand {\n        pub fn random() -> u64 {\n            42\n        }\n    }\n    assert_eq!(rand::random(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 # Codex P2 on #102: a scoped `use crate::fixed as entropy;` shadows an outer `use rand as entropy;`
 printf '\npub mod canary_fixed {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[cfg(test)]\nmod canary_use_shadow {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_check() {\n        use crate::canary_fixed as entropy;\n        assert_eq!(entropy::random(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+# Codex P2 on #102: a scoped `use crate::fixed as entropy;` shadows from the start of its block, before its own line
+printf '\n#[cfg(test)]\nmod canary_use_after {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_check() {\n        assert_eq!(entropy::random(), 42);\n        use crate::canary_fixed as entropy;\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
