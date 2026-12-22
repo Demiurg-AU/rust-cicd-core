@@ -992,6 +992,16 @@ def imported_unseeded(t):
     call)"""
     blocks, scoped = brace_blocks(t), []
     stmts = use_stmts(t)
+    # `use rand as entropy; use entropy::random as draw;`: an import through a crate alias is an import from the crate
+    # itself (Codex P2 on #102)
+    calias = {}
+    for _, st in stmts:
+        for cm in re.finditer(r'\b(?:use|extern\s+crate)\s+(?:::\s*)?(rand|fastrand|getrandom)\s+as\s+(\w+)\s*;',
+                              re.sub(r'\br#(?=\w)', '', st)):
+            calias[cm.group(2)] = cm.group(1)
+    if calias:
+        stmts = [(p, re.sub(r'\buse(\s+)(?:::\s*)?(' + '|'.join(map(re.escape, calias)) + r')(\s*::)',
+                            lambda um: 'use' + um.group(1) + calias[um.group(2)] + um.group(3), st)) for p, st in stmts]
     for pos, m in ((p, USE_RAND.search(st)) for p, st in stmts):
         if not m:
             continue
@@ -1557,7 +1567,8 @@ def mod_shadowed(t, blocks, m, head, rng=frozenset(), scope=-1):
     # names an RNG crate itself (Codex P2 on #102)
     for at, st in use_stmts(t):
         # rng: names known to be RNG bindings, so `use super::source as entropy;` re-imports and does not shadow
-        if not any(bound == head and src.split('::')[0] not in ('rand', 'fastrand', 'getrandom', head)
+        # `use ::rand as entropy;` names the crate by its absolute path: a re-import, not a shadow (Codex P2 on #102)
+        if not any(bound == head and src.lstrip(':').split('::')[0] not in ('rand', 'fastrand', 'getrandom', head)
                    and src.split('::')[-1] not in rng for src, bound in use_items(re.sub(r'\br#(?=\w)', '', st))):
             continue
         holder = [(a, b) for a, b in blocks if a < at < b]
@@ -1570,6 +1581,20 @@ def mod_shadowed(t, blocks, m, head, rng=frozenset(), scope=-1):
                       for x in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
             continue
         return True
+    return False
+
+def crate_rebound(t, blocks, m, head):
+    """an import in this text binding head to an RNG crate (`use ::rand as entropy;`, `use rand;`) in a block that
+    encloses m, or at its top level: more local than a module shadow inherited through include! (Codex P2 on #102)"""
+    for at, st in use_stmts(t):
+        st = re.sub(r'\br#(?=\w)', '', st)
+        if not re.search(r'\b(?:use|extern\s+crate)\s+(?:::\s*)?(?:rand|fastrand|getrandom)\s*(?:as\s+' + re.escape(head)
+                         + r'\s*)?;', st) or not re.search(r'\b' + re.escape(head) + r'\s*;', st):
+            continue
+        holder = [(a, b) for a, b in blocks if a < at < b]
+        a, b = max(holder) if holder else (-1, len(t))
+        if a < m.start() < b:
+            return True
     return False
 
 def shadowed(t, blocks, lo, m, known=frozenset()):
@@ -1839,7 +1864,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
             # (Codex P2 on #102); `::rand::..` names the extern crate and is not shadowed
             if hm and (0 < k <= len(imports) or k == 0 and hm.group(1) in ('rand', 'getrandom', 'fastrand')
                        and not re.search(r'::\s*$', t[max(0, m.start() - 16):m.start()])) \
-                    and (hm.group(1) in modshadow
+                    and (hm.group(1) in modshadow and not crate_rebound(t, blocks, m, hm.group(1))
                          or mod_shadowed(t, blocks, m, hm.group(1), rng_heads, lo if k > 0 and lo > 0 else -1)):
                 continue
             # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use;
@@ -2342,6 +2367,12 @@ run C230 canary-unseeded-random-local-import-over-module fail 'tests/canary_loca
 # C231 (Codex P2 on #102): `::entropy::random()` through `extern crate rand as entropy;` is the RNG crate's path
 mk rnd-absext; mkdir -p "$CAN/rnd-absext/tests"; printf 'extern crate rand as entropy;\n#[test]\nfn canary_check() {\n    let _: u64 = ::entropy::random();\n}\n' > "$CAN/rnd-absext/tests/canary_abs_extern.rs"
 run C231 canary-unseeded-random-absolute-extern-alias fail 'tests/canary_abs_extern.rs:4: ' "$CAN/rnd-absext" seeded_rng_gate "$CAN/rnd-absext"
+# C232 (Codex P2 on #102): `use rand as entropy; use entropy::random as draw;` imports from the crate through its alias
+mk rnd-aliasreimp; mkdir -p "$CAN/rnd-aliasreimp/tests"; printf 'use rand as entropy;\nuse entropy::random as draw;\n#[test]\nfn canary_check() {\n    let _: u64 = draw();\n}\n' > "$CAN/rnd-aliasreimp/tests/canary_alias_reimport.rs"
+run C232 canary-unseeded-random-crate-alias-reimport fail 'tests/canary_alias_reimport.rs:5: ' "$CAN/rnd-aliasreimp" seeded_rng_gate "$CAN/rnd-aliasreimp"
+# C233 (Codex P2 on #102): an import inside an included expression beats a module shadow at the include! site
+mk rnd-increbind; mkdir -p "$CAN/rnd-increbind/tests"; printf '#[allow(unused_imports)]\nuse rand as entropy;\n#[test]\nfn canary_check() {\n    #[allow(dead_code)]\n    mod entropy {\n        pub fn random() -> u64 {\n            42\n        }\n    }\n    let _: u64 = include!("canary_rebind.inc");\n}\n' > "$CAN/rnd-increbind/tests/canary_inc_rebind.rs"; printf '{\n    use ::rand as entropy;\n    entropy::random()\n}\n' > "$CAN/rnd-increbind/tests/canary_rebind.inc"
+run C233 canary-unseeded-random-include-rebinds-shadow fail 'tests/canary_rebind.inc:3: ' "$CAN/rnd-increbind" seeded_rng_gate "$CAN/rnd-increbind"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3495,7 +3526,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..231} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..233} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..231} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..233} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
