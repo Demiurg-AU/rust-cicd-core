@@ -18,6 +18,10 @@
 #   reviewed, e.g. usage limit) and left no review or review comment on that head, an owner signature with
 #   action "merge-without-codex" (expiry at most 24 h) replaces the review. Only in K1 required mode. Findings, a
 #   missing Codex row, or any Codex review on the head refuse the fallback.
+# Codex state null (owner decision 2026-12-22): Codex sometimes records has_unresolved_findings null, not false, for a
+#   completed review that found nothing. Such a row counts as clean only when the same integration (login + Bot type)
+#   posted its clean receipt ("Didn't find any major issues") naming the head (prefix of at least 7 hex digits) AND left
+#   no review or review comment on the head (findings always arrive as a review). Anything else stays a finding.
 set -euo pipefail
 F="${1:?facts dir}"
 LABEL="${OWNER_LABEL:-owner-approved-pipeline}"
@@ -79,6 +83,17 @@ codex_fallback() {
   echo "owner signature merge-without-codex valid"
 }
 
+# codex_null_clean: exit 0 only when a completed Codex row with state null is backed by a clean receipt for the head
+codex_null_clean() {
+  [ -f "$F/codex_reviews.tsv" ] || { echo "facts missing: codex_reviews.tsv"; return 1; }
+  [ -f "$F/codex_receipts.tsv" ] || { echo "facts missing: codex_receipts.tsv"; return 1; }
+  if awk -F'\t' -v h="$head" -v l="$CODEX_LOGIN" '$1 == h && $2 == l { f = 1 } END { exit !f }' "$F/codex_reviews.tsv"; then
+    echo "Codex left a review on this head"; return 1; fi
+  awk -F'\t' -v h="$head" -v l="$CODEX_LOGIN" '$1 ~ /^[0-9a-f]+$/ && length($1) >= 7 && length($1) <= 40 && index(h, $1) == 1 && $2 == l && $3 == "Bot" { f = 1 }
+    END { exit !f }' "$F/codex_receipts.tsv" || { echo "no clean Codex receipt for this head"; return 1; }
+  echo "clean Codex receipt for this head, no Codex review on it"
+}
+
 kind=human
 if grep -Eqi '^(copilot|codex|claude)/' <<< "$branch" || awk -F'\t' '
     { a = tolower($1); c = tolower($2) }
@@ -123,6 +138,9 @@ fail=0
   if [ -z "$row" ] || [ "$(cut -f2 <<< "$row")" != completed ]; then
     if fb=$(codex_fallback "$row"); then echo "AGENT Codex did not run on $head: $fb"
     else echo "AGENT PR head not reviewed by Codex: $head (fallback: $fb)"; fail=1; fi
+  elif [ "$(cut -f3 <<< "$row")" = null ]; then
+    if nc=$(codex_null_clean); then echo "Codex completed with state null: $nc"
+    else echo "AGENT PR has unresolved Codex findings: $head (state null: $nc)"; fail=1; fi
   elif [ "$(cut -f3 <<< "$row")" != false ]; then
     echo "AGENT PR has unresolved Codex findings: $head"; fail=1
   fi
