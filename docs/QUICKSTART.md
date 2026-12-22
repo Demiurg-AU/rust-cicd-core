@@ -256,7 +256,7 @@ job; only that job gets `security-events: write`, the checking job keeps `conten
           pattern: rcc-evidence-*
           path: rcc-evidence
           merge-multiple: true
-      - uses: github/codeql-action/upload-sarif@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: rcc-evidence/report.sarif
           category: rust-cicd-core
