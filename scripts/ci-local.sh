@@ -1540,8 +1540,9 @@ def mod_shadowed(t, blocks, m, head, rng=frozenset(), scope=-1):
         # and a shadow outside the RNG import's own scope (starting at scope) is hidden by that more-local import
         # (Codex P2 on #102)
         return a < scope or any(a < ma and mb <= b and ma < m.start() < mb for ma, mb in mods if (ma, mb) != (a, b))
-    for fm in re.finditer(r'\bmod\s+' + re.escape(head) + r'\s*\{', t):
-        if any(a == fm.end() - 1 and a < m.start() < b for a, b in blocks):
+    # an out-of-line `mod head;` binds the name just as an inline one does (Codex P2 on #102)
+    for fm in re.finditer(r'\bmod\s+' + re.escape(head) + r'\s*[{;]', t):
+        if t[fm.end() - 1] == '{' and any(a == fm.end() - 1 and a < m.start() < b for a, b in blocks):
             continue
         holder = [(a, b) for a, b in blocks if a < fm.start() < b]
         a, b = max(holder) if holder else (-1, len(t))
@@ -2381,6 +2382,8 @@ printf 'rand::random()\n' > "$CAN/rnd-ok/src/canary_mod_expression.inc"
 printf '\n#[test]\nfn canary_include_mod_shadow() {\n    mod rand {\n        pub fn random() -> u64 {\n            42\n        }\n    }\n    let v: u64 = include!("canary_mod_expression.inc");\n    assert_eq!(v, 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 # Codex P2 on #102: a file-level explicit `use crate::canary_fixed::random;` beats a file-level `use rand::*;`
 mkdir -p "$CAN/rnd-ok/tests"; printf '#[allow(unused_imports)]\nuse rand::*;\nuse crate::canary_fixed::random;\nmod canary_fixed {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_glob_explicit.rs"
+# Codex P2 on #102: an out-of-line `mod rand;` (tests/rand.rs) shadows the rand crate
+printf 'mod rand;\n#[test]\nfn canary_check() {\n    assert_eq!(rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_outline_mod.rs"; printf 'pub fn random() -> u64 {\n    42\n}\n' > "$CAN/rnd-ok/tests/rand.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
