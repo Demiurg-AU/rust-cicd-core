@@ -1315,7 +1315,7 @@ def top_level_and(t, a, b):
             return True
     return False
 
-def item_shadowed(t, blocks, m, known=frozenset()):
+def item_shadowed(t, blocks, m, known=frozenset(), lo=-1):
     """a local item `fn name(..)`, `const name: ..` or `static name: ..` binds name in its whole enclosing block, before
     and after it; the body of an impl or trait is no such block (a method or associated const is reached through self
     or Self) (Codex P2 on #102)"""
@@ -1364,6 +1364,12 @@ def item_shadowed(t, blocks, m, known=frozenset()):
             a, b = max(inner)
             if a < m.start() < b:
                 return True
+        # a file-level explicit import beats a file-level RNG glob of the same name (two explicit imports of one name
+        # would not compile) (Codex P2 on #102)
+        if not inner and lo == 0 and any(re.search(r'\b(?:rand|fastrand|getrandom)\b', g) and '*' in g
+                                         for gp, g in use_stmts(t) if not any(a < gp < b for a, b in blocks)) \
+                and not any(src.startswith(('super::', 'self::')) for src, bound in use_items(st) if bound == m.group(1)):
+            return True
     return False
 
 def for_pattern_end(t, k):
@@ -1569,7 +1575,7 @@ def shadowed(t, blocks, lo, m, known=frozenset()):
     """a complete `let name = ..;` before the reference whose innermost enclosing block still holds the reference,
     or a parameter of an enclosing fn"""
     if param_shadowed(t, blocks, lo, m) or closure_shadowed(t, blocks, lo, m) or pattern_shadowed(t, blocks, lo, m) \
-            or arm_shadowed(t, blocks, lo, m) or item_shadowed(t, blocks, m, known):
+            or arm_shadowed(t, blocks, lo, m) or item_shadowed(t, blocks, m, known, lo):
         return True
     for lm in re.finditer(r'\blet\b', t[lo:m.start()]):
         at = lo + lm.start()
@@ -1716,7 +1722,8 @@ def names_at(imports, site):
             names |= ns
     return frozenset(n for n in names if re.fullmatch(r'\w+', n))  # plain names (not crate-alias patterns)
 
-def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), xprelude=frozenset()):
+def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), xprelude=frozenset(),
+         modshadow=frozenset()):
     """inherited: unseeded names imported where this file was include!d (include! keeps the includer's scope);
     parent: unseeded names bound in the declaring module, reachable through use super::; ancestors: the names bound
     in the declaring module's parent and up, reachable through use super::super:: (Codex P2 on #102)"""
@@ -1725,8 +1732,8 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
     # was seen resolves its `mod x;` children elsewhere, so it is scanned again once that is known (Codex P2 on #102)
     mdir = module_dir(path)
     ancestors = tuple(ancestors)
-    key = (whole, inherited, parent, mdir, ancestors, xprelude)
-    if (path, key) in done or (path, (True, inherited, parent, mdir, ancestors, xprelude)) in done:
+    key = (whole, inherited, parent, mdir, ancestors, xprelude, modshadow)
+    if (path, key) in done or (path, (True, inherited, parent, mdir, ancestors, xprelude, modshadow)) in done:
         return
     done.add((path, key))
     try:
@@ -1830,7 +1837,8 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
             # (Codex P2 on #102); `::rand::..` names the extern crate and is not shadowed
             if hm and (0 < k <= len(imports) or k == 0 and hm.group(1) in ('rand', 'getrandom', 'fastrand')
                        and not re.search(r'::\s*$', t[max(0, m.start() - 16):m.start()])) \
-                    and mod_shadowed(t, blocks, m, hm.group(1), rng_heads, lo if k > 0 and lo > 0 else -1):
+                    and (hm.group(1) in modshadow
+                         or mod_shadowed(t, blocks, m, hm.group(1), rng_heads, lo if k > 0 and lo > 0 else -1)):
                 continue
             # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use;
             # after a `.` it is a method or field of some value (`Fixed.thread_rng()`), not the free function
@@ -1888,7 +1896,11 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                                                    for ma, mb in mods) for n in ns
                                        if not (re.fullmatch(r'\w+', n) and shadowed(t, brace_blocks(t), slo, At(n),
                                                                                     set(parent) | set(inherited)))),
-             sup_parent, sup_ups, xprelude=xprelude)
+             sup_parent, sup_ups, xprelude=xprelude,
+             # a local `mod rand { .. }` in scope at the include! site shadows `rand::` in the included expression
+             # too (Codex P2 on #102)
+             modshadow=frozenset(h for h in {'rand', 'getrandom', 'fastrand'} | rng_heads
+                                 if mod_shadowed(t, brace_blocks(t), At(h), h, rng_heads)))
 
 # targets declared with a custom path in Cargo.toml: [[test]] and [[bench]] are test code in full; [lib] and [[bin]]
 # and [[example]] hold test modules like src/ does
@@ -2360,6 +2372,11 @@ printf '\n#[test]\nfn canary_local_rand_mod() {\n    mod rand {\n        pub fn 
 printf '\npub mod canary_fixed {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[cfg(test)]\nmod canary_use_shadow {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_check() {\n        use crate::canary_fixed as entropy;\n        assert_eq!(entropy::random(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 # Codex P2 on #102: a scoped `use crate::fixed as entropy;` shadows from the start of its block, before its own line
 printf '\n#[cfg(test)]\nmod canary_use_after {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_check() {\n        assert_eq!(entropy::random(), 42);\n        use crate::canary_fixed as entropy;\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+# Codex P2 on #102: a local `mod rand` at an include! site shadows `rand::random()` in the included expression
+printf 'rand::random()\n' > "$CAN/rnd-ok/src/canary_mod_expression.inc"
+printf '\n#[test]\nfn canary_include_mod_shadow() {\n    mod rand {\n        pub fn random() -> u64 {\n            42\n        }\n    }\n    let v: u64 = include!("canary_mod_expression.inc");\n    assert_eq!(v, 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+# Codex P2 on #102: a file-level explicit `use crate::canary_fixed::random;` beats a file-level `use rand::*;`
+mkdir -p "$CAN/rnd-ok/tests"; printf '#[allow(unused_imports)]\nuse rand::*;\nuse crate::canary_fixed::random;\nmod canary_fixed {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_glob_explicit.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
