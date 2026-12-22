@@ -92,6 +92,23 @@ Canaries: A5 valid fallback approves; C114 signature for the other action; C115 
 cannot be overridden; C117 Codex reviewed the head; C118 a `failed` report from a non-Bot account; C119 expiry more
 than 24 h; C120 other head; C121 K1 not in required mode.
 
+## Codex state `null` (owner decision 2026-12-22)
+
+Codex sometimes records `has_unresolved_findings: null` instead of `false` for a completed review that found
+nothing (seen on #102). The policy counts such a row as clean only when all of these hold; otherwise it reports
+`unresolved Codex findings ... (state null: <reason>)`:
+
+- the genuine Codex integration (login and Bot type) posted its clean receipt (`codex-review-receipt:v1`,
+  "Didn't find any major issues") whose "Reviewed commit" is a prefix (7 to 40 hex digits) of the head;
+- Codex left no review and no review comment on the head (findings always arrive as a review). A review comment
+  counts on the commit it was left on (`original_commit_id`), not on a later head that GitHub moved it to.
+
+`true` stays a finding whatever receipts exist. No owner signature is involved.
+
+Canaries: A6 clean receipt approves; C301 no receipt; C302 Codex reviewed the head; C303 receipt from a non-Bot or
+another account; C304 receipt for another commit or a too-short prefix; C305 a receipt cannot override `true`;
+C306 receipts facts missing.
+
 ## Owner decisions (2026-11-24)
 
 1. K1 is used; `required` after both cases were seen in `observe`.

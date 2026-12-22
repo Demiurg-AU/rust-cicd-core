@@ -1863,6 +1863,24 @@ K1_ROOT="$K1D/req" run C118 canary-codex-fallback-spoofed-failed fail 'fallback:
 K1_ROOT="$K1D/req" run C119 canary-codex-fallback-expiry-too-far fail 'fallback: expires more than 24 h ahead' "$ROOT" bash "$APP" "$K1D/fb-long"
 K1_ROOT="$K1D/req" run C120 canary-codex-fallback-other-head fail "fallback: head does not match \\(signed '3{40}'" "$ROOT" bash "$APP" "$K1D/fb-head"
 K1_ROOT="$K1D/obs" run C121 canary-codex-fallback-needs-k1-required fail 'fallback: needs K1 mode required' "$ROOT" bash "$APP" "$K1D/fb-ok"
+# Codex state null (owner decision 2026-12-22): a completed row with has_unresolved_findings null is clean only with the
+# integration's own clean receipt naming the head and no Codex review or review comment on that head. No K1 involved.
+NLR="$K1H\tcompleted\tnull\tchatgpt-codex-connector[bot]\tBot\n"; RCP='1111111111\tchatgpt-codex-connector[bot]\tBot\n'
+nlpr() { fbpr "$1" "$2" "$3"; printf '%b' "$4" > "$1/codex_receipts.tsv"; } # <dir> <codex rows> <codex reviews> <receipts>
+nlpr "$K1D/nl-ok" "$NLR" '' "$RCP"
+nlpr "$K1D/nl-norcpt" "$NLR" '' ''
+nlpr "$K1D/nl-reviewed" "$NLR" "$K1H\tchatgpt-codex-connector[bot]\tBot\tcomment\n" "$RCP"
+nlpr "$K1D/nl-spoofed" "$NLR" '' '1111111111\tchatgpt-codex-connector[bot]\tUser\n1111111111\tnot-the-codex-reviewer\tBot\n'
+nlpr "$K1D/nl-other" "$NLR" '' '2222222222\tchatgpt-codex-connector[bot]\tBot\n111111\tchatgpt-codex-connector[bot]\tBot\n'
+nlpr "$K1D/nl-findings" "$K1H\tcompleted\ttrue\tchatgpt-codex-connector[bot]\tBot\n" '' "$RCP"
+fbpr "$K1D/nl-nofile" "$NLR" ''
+K1_ROOT="$K1OFF" run A6 codex-null-state-clean-receipt-approves pass - "$ROOT" bash "$APP" "$K1D/nl-ok"
+K1_ROOT="$K1OFF" run C301 canary-codex-null-no-receipt fail 'state null: no clean Codex receipt for this head' "$ROOT" bash "$APP" "$K1D/nl-norcpt"
+K1_ROOT="$K1OFF" run C302 canary-codex-null-after-codex-review fail 'state null: Codex left a review on this head' "$ROOT" bash "$APP" "$K1D/nl-reviewed"
+K1_ROOT="$K1OFF" run C303 canary-codex-null-spoofed-receipt fail 'state null: no clean Codex receipt for this head' "$ROOT" bash "$APP" "$K1D/nl-spoofed"
+K1_ROOT="$K1OFF" run C304 canary-codex-null-receipt-other-head fail 'state null: no clean Codex receipt for this head' "$ROOT" bash "$APP" "$K1D/nl-other"
+K1_ROOT="$K1OFF" run C305 canary-codex-receipt-cannot-override-findings fail '^AGENT PR has unresolved Codex findings: 1{40}$' "$ROOT" bash "$APP" "$K1D/nl-findings"
+K1_ROOT="$K1OFF" run C306 canary-codex-null-receipts-missing fail 'state null: facts missing: codex_receipts.tsv' "$ROOT" bash "$APP" "$K1D/nl-nofile"
 # --- T2: the registries agree with each other (#G13): every canary that ran is relied on by a threat row or an
 # assumption (an orphan canary guards nothing anyone claims), every ext-controls row is named by a threat row,
 # every assumption belongs to a claim, every claim has an assumption row. C69-C71 plant each kind of drift.
@@ -1911,7 +1929,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 A6 C{301..306} CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S2a S2b S2c S2d C{1..121} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 A1 A2 A3 A4 A5 A6 C{301..306} T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
