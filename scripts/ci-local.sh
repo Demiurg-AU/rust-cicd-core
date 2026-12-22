@@ -1019,7 +1019,12 @@ def cfg_true(attr):
     """a #[cfg(..)] attribute certainly true in the test build (`cfg(test)`, `cfg(all(test))`, `cfg(any(test, x))`);
     a cfg_attr or a predicate that depends on anything else is not (Codex P2 on #102)"""
     cm = re.fullmatch(r'#\[\s*cfg\s*\((.*)\)\s*\]', attr.strip(), re.S)
-    return bool(cm) and cfg_eval(cm.group(1)) is True
+    if cm:
+        return cfg_eval(cm.group(1)) is True
+    # a cfg_attr that applies no cfg (`#[cfg_attr(test, allow(dead_code))]`) cannot remove the item, whatever its
+    # predicate (Codex P2 on #102)
+    am = re.fullmatch(r'#\[\s*cfg_attr\s*\((.*)\)\s*\]', attr.strip(), re.S)
+    return bool(am) and not re.search(r'\bcfg(?:_attr)?\s*\(', am.group(1))
 
 def cfg_off(t, at):
     """an item at `at` certainly not compiled in the test build: a #[cfg(..)] whose predicate is false with `test` set
@@ -1976,6 +1981,16 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
             if qm and qm.group(1) not in ('crate', 'self', 'super') \
                     and re.match(r'(?:rand|fastrand|getrandom)\b', m.group(0)):
                 continue
+            # `crate::rand::random()` names the crate root's own `mod rand` when there is one, compiled in for tests
+            # (Codex P2 on #102)
+            rm = re.match(r'(rand|fastrand|getrandom)\b', m.group(0))
+            if qm and qm.group(1) == 'crate' and rm and any(
+                    not any(a < fm.start() < b for a, b in blocks) and not cfg_off(t, fm.start())
+                    and all(cfg_true(x) for x in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]',
+                                                           (re.search(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?$',
+                                                                      t[max(0, fm.start() - 400):fm.start()]).group(1))))
+                    for fm in re.finditer(r'\bmod\s+' + rm.group(1) + r'\s*[{;]', t)):
+                continue
             if m.start() in seen or not any(a <= m.start() < b for a, b in spans) \
                     or any(a <= m.start() < b for a, b in uses) or any(a <= m.start() < b for a, b in below):
                 continue
@@ -2621,6 +2636,10 @@ printf 'mod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\nuse rand
 printf 'use fastrand::Rng;\n#[test]\nfn canary_check() {\n    let mut rng: Rng = Rng::with_seed(7);\n    let _ = rng.u64(..);\n}\n' > "$CAN/rnd-ok/tests/canary_fast_imp_seeded.rs"
 # Codex P2 on #102: a `#[cfg(all(test))] mod rand` is certainly compiled in, so its function is the module's
 printf '#[cfg(all(test))]\nmod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\nuse rand::random as draw;\n#[test]\nfn canary_check() {\n    assert_eq!(draw(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_all_mod.rs"
+# Codex P2 on #102: `crate::rand::random()` names the crate root's own `mod rand`
+printf 'mod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(crate::rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_crate_mod_path.rs"
+# Codex P2 on #102: a lint-only cfg_attr cannot remove the shadowing `mod rand`
+printf '#[cfg_attr(test, allow(dead_code))]\nmod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_attr_mod.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
