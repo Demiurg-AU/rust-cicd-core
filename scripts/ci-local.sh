@@ -1990,7 +1990,8 @@ def nested_decls(path, t, seen=None):
     except OSError:
         src = ''
     for m in INCLUDE.finditer(src):
-        if t[m.start():m.start() + 7] != 'include' or any(a < m.start() < b for a, b in blocks):
+        if t[m.start():m.start() + 7] != 'include' or any(a < m.start() < b for a, b in blocks) \
+                or any(a <= m.start() < b for a, b in off_spans(t)):
             continue
         c = os.path.normpath(os.path.join(os.path.dirname(path), inc_path(m)))
         try:
@@ -2016,7 +2017,9 @@ def shared_imports(path, t, seen=None, decls=''):
     except OSError:
         return got
     for m in INCLUDE.finditer(src):
-        if t[m.start():m.start() + 7] != 'include' or any(a < m.start() < b for a, b in blocks):
+        # a compiled-out `#[cfg(not(test))] include!(..)` shares nothing (Codex P2 on #102)
+        if t[m.start():m.start() + 7] != 'include' or any(a < m.start() < b for a, b in blocks) \
+                or any(a <= m.start() < b for a, b in off_spans(t)):
             continue
         c = os.path.normpath(os.path.join(os.path.dirname(path), inc_path(m)))
         try:
@@ -2438,6 +2441,12 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                          # (Codex P2 on #102)
                          and not any(ma < m.start() < mb for ma, mb in module_blocks(t))
                          or mod_shadowed(t, blocks, m, hm.group(1), rng_heads, lo if k > 0 and lo > 0 else -1)):
+                continue
+            # OsRng named as a type (`size_of::<rand::rngs::OsRng>()`, `fn f(r: OsRng)`) neither builds nor draws from
+            # it (Codex P2 on #102)
+            if re.search(r'\bOsRng$', m.group(0)) and (
+                    re.match(r'\s*>', t[m.end():])
+                    or re.search(r'(?<!:):\s*&?\s*(?:mut\s+)?(?:(?:::\s*)?\w+\s*::\s*)*$', t[max(0, m.start() - 120):m.start()])):
                 continue
             # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use;
             # after a `.` it is a method or field of some value (`Fixed.thread_rng()`), not the free function
@@ -3224,6 +3233,10 @@ printf '#![cfg(not(test))]\nfn production_helper() -> u64 {\n    rand::random()\
 printf '#[allow(unused_imports)]\nuse fastrand::Rng;\n#[test]\nfn canary_check() {\n    struct Rng;\n    impl Rng {\n        fn new() -> Self {\n            Self\n        }\n    }\n    let _ = Rng::new();\n}\n' > "$CAN/rnd-ok/tests/canary_local_rng_type.rs"
 # Codex P2 on #102: self::rand:: names a local mod rand
 printf 'mod rand {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(self::rand::random(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_self_rand.rs"
+# Codex P2 on #102: OsRng named only as a type
+printf '#[test]\nfn canary_check() {\n    assert_eq!(std::mem::size_of::<rand::rngs::OsRng>(), 0);\n}\nfn _takes(_r: rand::rngs::OsRng) {}\n' > "$CAN/rnd-ok/tests/canary_osrng_type.rs"
+# Codex P2 on #102: a compiled-out nested include! shares no imports
+printf 'include!("canary_cfg_include_outer.inc");\n#[test]\nfn canary_check() {\n    assert_eq!(draw(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_include.rs"; printf 'mod fixed {\n    pub fn draw() -> u64 {\n        42\n    }\n}\n#[cfg(not(test))]\ninclude!("canary_cfg_include_rng.inc");\nuse fixed::draw;\n' > "$CAN/rnd-ok/tests/canary_cfg_include_outer.inc"; printf 'use rand::random as draw;\n' > "$CAN/rnd-ok/tests/canary_cfg_include_rng.inc"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
