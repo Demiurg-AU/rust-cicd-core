@@ -4,9 +4,13 @@ Notable changes per release. Each release's verification is in [docs/ROADMAP.md]
 
 ## Unreleased
 
+## v0.3.3 — 2026-12-22
+
+- Version 0.3.3 in `Cargo.toml` (the release gate C111 requires the tag to match).
 - S1j: tests may not draw unseeded randomness (`thread_rng`, `rand::random`, `from_entropy`, `OsRng`,
   `getrandom`, global `fastrand` calls, also through `use` aliases and glob imports); seeded generators pass.
-  Canaries C122-C300, C307 and the look-alike control M2. The pilot crate's random tests are seeded. Owner decision (b) on #82 (#102).
+  Canaries C122-C300, C307 and the look-alike control M2. The pilot crate's random tests are seeded. Owner
+  decision (b) on #82 (#102).
 - Agent PR policy: a Codex review that completes with state `null` counts as clean only with Codex's own "no major
   issues" receipt for that exact head and no Codex review or comment on it; review comments are matched by the commit
   they were written on. Canaries A6, C301-C306 (#108).
