@@ -753,7 +753,7 @@ run S1h neutral-mutant pass - "$ROOT" neutral_gate "$ROOT" "$WORK/neutral-root"
 # Paths through crate:: or self:: to an imported RNG function (crate::draw()) are not resolved; super::name() is.
 seeded_rng_gate() { # <crate dir>
   "$PY" - "$1" <<'PY'
-import itertools, os, re, sys
+import glob, itertools, os, re, sys
 root = sys.argv[1]
 # unseeded sources; fastrand's Rng type and seeded constructor Rng::with_seed are allowed, Rng::new()/default() are
 # not (Codex P2 on #102), nor `let r: fastrand::Rng = Default::default();` (Codex P2 on #102); a bare generic
@@ -764,6 +764,11 @@ UNSEEDED = re.compile(r'\b(thread_rng\b|rand\s*::\s*rng\b|rand\s*::\s*(?:random|
 TEST_ATTR = re.compile(r'#\[\s*(?:[A-Za-z_]\w*::)*(?:test|rstest|test_case|tokio_test|quickcheck)\b')
 CFG_ATTR = re.compile(r'#\[\s*cfg\s*\(')
 RAW_ID = re.compile(r'(?<![\w#])r#(?=[A-Za-z_])')
+# `<Rng>::new()` is `Rng::new()`: the brackets of a qualified path without `as` become blanks, offsets kept
+# (Codex P2 on #102); a turbofish (`Vec::<Rng>::new()`) and a generic (`Vec<Rng>`) keep theirs
+ANGLE = re.compile(r'(?<![\w:])<(\s*(?:::\s*)?\w+(?:\s*::\s*\w+)*\s*)>(?=\s*::)')
+def norm(src):
+    return ANGLE.sub(lambda am: ' ' + am.group(1) + ' ', RAW_ID.sub('  ', mask(src)))
 
 def mask(src):
     """Blank comments (// and nested /* */), string, raw-string and char literals; keep offsets and newlines."""
@@ -2138,7 +2143,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
         return
     # a raw identifier is the bare name to every pattern: rand::r#random() is rand::random() (Codex P2 on #102);
     # `r#` becomes two blanks so offsets stay put (raw strings are already masked)
-    t = RAW_ID.sub('  ', mask(src))
+    t = norm(src)
     # test_spans also covers a test-marked out-of-line `mod x;` (the item ends at its ;)
     spans = [(0, len(t))] if whole else test_spans(t)
     # an inner #![cfg(test)] makes its whole file, or its inline module, test code (Codex P2 on #102)
@@ -2160,7 +2165,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
     kids = []
     for child, _, site in include_children(path, src, t, spans, whole):
         try:
-            kids.append((child, site, RAW_ID.sub('  ', mask(open(child, encoding='utf-8', errors='replace').read()))))
+            kids.append((child, site, norm(open(child, encoding='utf-8', errors='replace').read())))
         except OSError:
             continue
     # sibling includes in one block share its scope: a crate alias one of them declares reaches the others' imports
@@ -2254,7 +2259,9 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                 return False
             # a bare seed(..) that a local binding shadows (`let seed = |_: u64| ();`, a nested `fn seed`, a parameter)
             # is not fastrand's (Codex P2 on #102)
+            # so may any `fn seed` of the file, in this module or another (Codex P2 on #102): erring toward the flag
             if not sm.group(1) and (re.search(r'\b(?:let\s+(?:mut\s+)?|fn\s+)seed\b', t[a:at])
+                                    or re.search(r'\bfn\s+seed\b', t)
                                     or re.search(r'\bseed\s*:', t[max(0, a - 300):a])
                                     or re.search(r'\|[^|]*\bseed\b[^|]*\|', t[a:at])):
                 return False
@@ -2294,7 +2301,9 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                 body, got = um.group(2), set()
                 for am in re.finditer(r'(\w+)\s+as\s+' + re.escape(name) + r'\b', body):
                     got.add(am.group(1))
-                for pm in re.finditer(r'(?<![\w:])(?:' + re.escape(name) + r'|\*)(?!\w)', body):
+                # `use fastrand::seed;` binds seed too: the body is `::seed` (Codex P2 on #102); a path segment
+                # (`seed::x`) binds nothing
+                for pm in re.finditer(r'(?<!\w)(?:' + re.escape(name) + r'|\*)(?!\w)(?!\s*::)', body):
                     if not re.search(r'\bas\s*$', body[:pm.start()]) and not re.match(r'\s+as\b', body[pm.end():]):
                         got.add(name)
                 if got:
@@ -2472,7 +2481,7 @@ def decl_targets(p, want_off):
     except OSError:
         return set()
     kept = set(PATH_LOADED)  # a look ahead, not a load: the scan below records #[path] loads itself
-    out = {os.path.normpath(c) for c, _, _ in mod_children(p, src, RAW_ID.sub('  ', mask(src)), [], False, want_off)}
+    out = {os.path.normpath(c) for c, _, _ in mod_children(p, src, norm(src), [], False, want_off)}
     PATH_LOADED.clear(); PATH_LOADED.update(kept)
     return out
 walked = {}
@@ -2488,11 +2497,18 @@ every += [p for p, _ in declared]
 # inactivity passes to a compiled-out module's own children (`tests/prod/mod.rs`'s `mod helper;`) unless an active
 # file loads them too (Codex P2 on #102)
 on = {p: decl_targets(p, False) for p in dict.fromkeys(os.path.normpath(x) for x in every)}
+# a file Cargo builds as a target of its own (tests/x.rs, tests/x/main.rs, src/bin/x.rs, ..) runs whatever module
+# declaration also names it (Codex P2 on #102)
+cargo_targets = {os.path.normpath(p) for p, _ in declared}
+for sub in ('tests', 'benches', 'examples', 'src/bin'):
+    for g in ('*.rs', '*/main.rs'):
+        cargo_targets.update(os.path.normpath(x) for x in glob.glob(os.path.join(root, sub, g)))
+cargo_targets.update(os.path.normpath(os.path.join(root, 'src', x)) for x in ('lib.rs', 'main.rs'))
 off = {p: decl_targets(p, True) for p in on}
 inactive = set()
 while True:
     live = set().union(*[on[p] for p in on if p not in inactive])
-    dead = set().union(*[off[p] for p in on], *[on[p] for p in on if p in inactive]) - live
+    dead = set().union(*[off[p] for p in on], *[on[p] for p in on if p in inactive]) - live - cargo_targets
     if dead <= inactive:
         break
     inactive |= dead
@@ -3012,6 +3028,15 @@ run C268 canary-unseeded-random-seed-argument fail 'tests/canary_seed_arg.rs:3: 
 # C269 (Codex P2 on #102): a local binding named seed seeds nothing
 mk rnd-seedshadow; mkdir -p "$CAN/rnd-seedshadow/tests"; printf 'use fastrand::{seed, u64};\n#[test]\nfn canary_real() {\n    seed(7);\n    let _ = u64(..);\n}\n#[test]\nfn canary_check() {\n    let seed = |_: u64| ();\n    seed(7);\n    let _ = u64(..);\n}\n' > "$CAN/rnd-seedshadow/tests/canary_seed_shadow.rs"
 run C269 canary-unseeded-random-shadowed-seed fail 'tests/canary_seed_shadow.rs:11: ' "$CAN/rnd-seedshadow" seeded_rng_gate "$CAN/rnd-seedshadow"
+# C270 (Codex P2 on #102): a module-level no-op fn seed is not fastrand's seed
+mk rnd-seedmodfn; mkdir -p "$CAN/rnd-seedmodfn/tests"; printf 'mod real {\n    use fastrand::{seed, u64};\n    #[test]\n    fn canary_real() {\n        seed(7);\n        let _ = u64(..);\n    }\n}\nmod fake {\n    fn seed(_: u64) {}\n    #[test]\n    fn canary_check() {\n        seed(7);\n        let _ = fastrand::u64(..);\n    }\n}\n' > "$CAN/rnd-seedmodfn/tests/canary_seed_mod_fn.rs"
+run C270 canary-unseeded-random-module-seed-fn fail 'tests/canary_seed_mod_fn.rs:14: ' "$CAN/rnd-seedmodfn" seeded_rng_gate "$CAN/rnd-seedmodfn"
+# C271 (Codex P2 on #102): a Cargo test target stays test code when a compiled-out mod also names it
+mk rnd-cfgtarget; mkdir -p "$CAN/rnd-cfgtarget/tests"; printf '#[cfg(not(test))]\n#[path = "other.rs"]\nmod prod;\n#[test]\nfn canary_ok() {}\n' > "$CAN/rnd-cfgtarget/tests/check.rs"; printf '#[test]\nfn canary_check() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-cfgtarget/tests/other.rs"
+run C271 canary-unseeded-random-cfg-named-target fail 'tests/other.rs:3: ' "$CAN/rnd-cfgtarget" seeded_rng_gate "$CAN/rnd-cfgtarget"
+# C272 (Codex P2 on #102): an angle-bracketed constructor path
+mk rnd-anglector; mkdir -p "$CAN/rnd-anglector/tests"; printf 'use fastrand::Rng;\n#[test]\nfn canary_check() {\n    let mut rng = <Rng>::new();\n    let _ = rng.u64(..);\n    let _ = <fastrand::Rng>::new();\n}\n' > "$CAN/rnd-anglector/tests/canary_angle_ctor.rs"
+run C272 canary-unseeded-random-angle-ctor fail 'tests/canary_angle_ctor.rs:4: ' "$CAN/rnd-anglector" seeded_rng_gate "$CAN/rnd-anglector"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3096,6 +3121,8 @@ printf '#[cfg(not(test))]\n#[path = "canary_prodsup/prod.rs"]\nmod prod;\n#[test
 # Codex P2 on #102: a compiled-out RNG import beside a test-only deterministic one; a compiled-out module's own child
 printf 'mod fixed {\n    pub fn random() -> u64 {\n        4\n    }\n}\n#[cfg(not(test))]\n#[allow(unused_imports)]\nuse rand::random;\n#[cfg(test)]\nuse fixed::random;\n#[test]\nfn canary_check() {\n    assert_eq!(random(), 4);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_import_swap.rs"
 printf '#[cfg(not(test))]\nmod canary_prodmod;\n#[test]\nfn canary_check() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/tests/canary_cfg_mod_tree.rs"; mkdir -p "$CAN/rnd-ok/tests/canary_prodmod"; printf 'mod helper;\n' > "$CAN/rnd-ok/tests/canary_prodmod/mod.rs"; printf 'pub fn jitter() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/tests/canary_prodmod/helper.rs"
+# Codex P2 on #102: direct fastrand imports of seed and of a draw
+printf 'use fastrand::seed;\n#[test]\nfn canary_check() {\n    seed(7);\n    let _ = fastrand::u64(..);\n}\n' > "$CAN/rnd-ok/tests/canary_fast_direct_seed.rs"; printf 'use fastrand::u64;\n#[test]\nfn canary_check() {\n    fastrand::seed(7);\n    let _ = u64(..);\n}\n' > "$CAN/rnd-ok/tests/canary_fast_direct_draw.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -4207,7 +4234,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..269} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..272} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..269} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..272} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
