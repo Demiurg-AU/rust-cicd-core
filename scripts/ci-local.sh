@@ -1869,6 +1869,29 @@ def alias_decls(t, site=None):
                      + [m.group(0) for m in re.finditer(r'\bextern\s+crate\s+(?:rand|fastrand|getrandom)\s+as\s+\w+\s*;', t)
                         if visible(m.start()) and not cfg_off(t, m.start())])
 
+def nested_decls(path, t, seen=None):
+    """alias_decls(t) of an included file and, transitively, of the files it includes at its top level, which share
+    its scope (`outer.inc` including `alias.inc`) (Codex P2 on #102)"""
+    seen = set() if seen is None else seen
+    if path in seen:
+        return ''
+    seen.add(path)
+    out = [alias_decls(t)]
+    blocks = brace_blocks(t)
+    try:
+        src = open(path, encoding='utf-8', errors='replace').read()
+    except OSError:
+        src = ''
+    for m in INCLUDE.finditer(src):
+        if t[m.start():m.start() + 7] != 'include' or any(a < m.start() < b for a, b in blocks):
+            continue
+        c = os.path.normpath(os.path.join(os.path.dirname(path), inc_path(m)))
+        try:
+            out.append(nested_decls(c, mask(open(c, encoding='utf-8', errors='replace').read()), seen))
+        except OSError:
+            pass
+    return '\n'.join(x for x in out if x)
+
 def shared_imports(path, t, seen=None, decls=''):
     """unseeded names imported at the top level of an included file, through nested top-level include!s; decls are
     the includer's top-level crate aliases, which the shared scope gives the included file too (`use rand as entropy;`
@@ -2055,7 +2078,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
         holder = [(a, b) for a, b in brace_blocks(t) if a < site < b]
         return max(holder) if holder else (0, len(t))
     for child, site, ct in kids:
-        sib = [alias_decls(ot) for oc, os_, ot in kids if oc != child and site_block(os_) == site_block(site)]
+        sib = [nested_decls(oc, ot) for oc, os_, ot in kids if oc != child and site_block(os_) == site_block(site)]
         # only the included file's top-level imports reach the shared scope; a nested `mod m { use .. }` keeps its own.
         # Includes chain: a file included at the top level of an included file shares the same scope
         got = shared_imports(child, ct, decls='\n'.join(x for x in [alias_decls(t, site)] + sib if x))
@@ -2067,7 +2090,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
         # includer's own imports (`use entropy::random as draw;`) in the include site's block. The included
         # declarations are spliced in at the end of that block and the includer's imports classified again, their
         # offsets mapped back (Codex P2 on #102)
-        cd = alias_decls(ct)
+        cd = nested_decls(child, ct)
         if cd:
             holder = [(a, b) for a, b in brace_blocks(t) if a < site < b]
             ins = max(holder)[1] - 1 if holder else len(t)
@@ -2125,8 +2148,11 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                 continue
             # `Fixed::thread_rng()` is a type's own associated function: a bare built-in name of the global pattern
             # behind a CamelCase qualifier that is no RNG type or trait names nothing of rand (Codex P2 on #102)
+            # only rand's free functions are skipped this way: an entropy constructor behind a renamed RNG type
+            # (`Generator::from_os_rng()` for `StdRng as Generator`) stays a draw (Codex P2 on #102)
             if k == 0 and qm and re.match(r'[A-Z]', qm.group(1)) \
-                    and not re.match(r'(?:rand|fastrand|getrandom)\b', m.group(0)) \
+                    and re.match(r'(?:thread_rng|rng|random|random_range|random_bool|random_ratio|random_iter|fill)\b',
+                                 m.group(0)) \
                     and qm.group(1) not in ('Rng', 'RngCore', 'TryRngCore', 'CryptoRng', 'SeedableRng', 'ThreadRng',
                                             'OsRng', 'StdRng', 'SmallRng', 'Distribution', 'StandardUniform',
                                             'Standard', 'Uniform', 'Alphanumeric', 'SliceRandom', 'IteratorRandom',
@@ -2747,6 +2773,12 @@ run C256 canary-unseeded-random-include-reverse-alias fail 'tests/canary_include
 # C257 (Codex P2 on #102): a sibling include declares the crate alias another include imports through
 mk rnd-incsibling; mkdir -p "$CAN/rnd-incsibling/tests"; printf 'use rand as entropy;\n' > "$CAN/rnd-incsibling/tests/alias.inc"; printf 'use entropy::random as draw;\n' > "$CAN/rnd-incsibling/tests/imports.inc"; printf 'include!("alias.inc");\ninclude!("imports.inc");\n#[test]\nfn canary_check() {\n    let _: u64 = draw();\n}\n' > "$CAN/rnd-incsibling/tests/canary_include_sibling.rs"
 run C257 canary-unseeded-random-include-sibling fail 'tests/canary_include_sibling.rs:5: ' "$CAN/rnd-incsibling" seeded_rng_gate "$CAN/rnd-incsibling"
+# C258 (Codex P2 on #102): the crate alias comes from a file the included file includes
+mk rnd-incnested; mkdir -p "$CAN/rnd-incnested/tests"; printf 'use rand as entropy;\n' > "$CAN/rnd-incnested/tests/alias.inc"; printf 'include!("alias.inc");\n' > "$CAN/rnd-incnested/tests/outer.inc"; printf 'include!("outer.inc");\nuse entropy::random as draw;\n#[test]\nfn canary_check() {\n    let _: u64 = draw();\n}\n' > "$CAN/rnd-incnested/tests/canary_include_nested_alias.rs"
+run C258 canary-unseeded-random-include-nested-alias fail 'tests/canary_include_nested_alias.rs:5: ' "$CAN/rnd-incnested" seeded_rng_gate "$CAN/rnd-incnested"
+# C259 (Codex P2 on #102): an entropy constructor behind a renamed RNG type
+mk rnd-renamedctor; mkdir -p "$CAN/rnd-renamedctor/tests"; printf 'use rand::{rngs::StdRng as Generator, SeedableRng};\n#[test]\nfn canary_check() {\n    let _rng = Generator::from_os_rng();\n}\n' > "$CAN/rnd-renamedctor/tests/canary_renamed_ctor.rs"
+run C259 canary-unseeded-random-renamed-type-ctor fail 'tests/canary_renamed_ctor.rs:4: ' "$CAN/rnd-renamedctor" seeded_rng_gate "$CAN/rnd-renamedctor"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3925,7 +3957,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..257} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..259} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..257} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..259} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
