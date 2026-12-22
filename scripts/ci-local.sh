@@ -2006,6 +2006,28 @@ def let_bindings(t, name):
     LETS[key] = out
     return out
 
+def open_angle(t, pos):
+    """the nearest bracket still open before pos is a generic's < (`HashMap<String, u64>`), not ( [ or {"""
+    depth, q = 0, pos - 1
+    while q >= 0 and pos - q < 400:
+        c = t[q]
+        if c == '>' and not (q > 0 and t[q - 1] in '-='):
+            depth += 1
+        elif c in ')]}':
+            depth += 1
+        elif c == '<':
+            if depth == 0:
+                return True
+            depth -= 1
+        elif c in '([{':
+            if depth == 0:
+                return False
+            depth -= 1
+        elif c == ';':
+            return False
+        q -= 1
+    return False
+
 def name_pattern(names):
     """an imported unseeded name called (f(), f::<T>()), taken as a value (let g = f; h(f)) (Codex P2 on #102), or a
     renamed unit-struct RNG used as a method receiver (Entropy.next_u64()) (Codex P2 on #102), or a value before a
@@ -2526,6 +2548,16 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                     and not re.match(r'(?:rand|fastrand|getrandom)\b', m.group(0)) \
                     and re.search(r'\bmod\s+' + re.escape(qm.group(1)) + r'\s*[{;]', t) \
                     and not re.search(r'\buse\s[^;]*(?:::|\{|,|\bas)\s*' + re.escape(qm.group(1)) + r'\s*[;,}]', t):
+                continue
+            # an imported name that is also a primitive type (`use fastrand::*;` brings u64, bool, char ..) in a type
+            # position (`n as u64`, `x: u64`, `-> u64`, `Vec<u64>`, `&u64`, `[u64; 4]`) names the type, which Rust
+            # resolves in the type namespace, not the RNG function (Codex P2 on #102)
+            if k > 0 and re.fullmatch(r'(?:u8|u16|u32|u64|u128|usize|i8|i16|i32|i64|i128|isize|f32|f64|bool|char|str)',
+                                      m.group(1) or '') and not m.group(0).rstrip().endswith('(') \
+                    and (re.search(r'(?:\bas|(?<!:):|->|<|&(?:\s*mut\b)?|\*\s*(?:const|mut)\b)\s*$',
+                                   t[max(0, m.start() - 16):m.start()])
+                         or re.search(r',\s*$', t[max(0, m.start() - 16):m.start()]) and open_angle(t, m.start())
+                         or re.search(r'\[\s*$', t[max(0, m.start() - 4):m.start()]) and re.match(r'\s*;', t[m.end():])):
                 continue
             # `crate::rand::random()` names the crate root's own `mod rand` when there is one, compiled in for tests
             # (Codex P2 on #102)
@@ -3347,6 +3379,10 @@ run C299 canary-unseeded-random-array-closure fail 'tests/canary_arr_closure.rs:
 # C300 (Codex P2 on #102): a comparison inside a braced const generic does not hide a test helper
 mk rnd-constcmp; printf '\nmod constcmp;\n' >> "$CAN/rnd-constcmp/src/lib.rs"; printf 'pub fn _a() -> u8 {\n    1\n}\n#[cfg(test)]\nfn helper() -> std::array::IntoIter<u64, { if 2 > 1 { 2 } else { 1 } }> {\n    [rand::random(), 0].into_iter()\n}\n' > "$CAN/rnd-constcmp/src/constcmp.rs"
 run C300 canary-unseeded-random-const-compare fail 'src/constcmp.rs:6: ' "$CAN/rnd-constcmp" seeded_rng_gate "$CAN/rnd-constcmp"
+# C307 (Codex P2 on #102): a glob-imported fastrand function that shares a primitive type's name is still a draw when
+# passed as a value (`h(1, u64)`), while the casts and annotations around it name the type
+mk rnd-primvalue; mkdir -p "$CAN/rnd-primvalue/tests"; printf 'use fastrand::*;\nfn h(_: u8, f: fn(std::ops::RangeFull) -> u64) -> u64 {\n    f(..)\n}\n#[test]\nfn canary_check() {\n    let n = h(1, u64) as u64;\n    let _: u64 = n;\n}\n' > "$CAN/rnd-primvalue/tests/canary_prim_value.rs"
+run C307 canary-unseeded-random-primitive-name-value fail 'tests/canary_prim_value.rs:7: ' "$CAN/rnd-primvalue" seeded_rng_gate "$CAN/rnd-primvalue"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3471,6 +3507,7 @@ printf 'use rand::rngs::OsRng as Entropy;\ntrait Marker {}\nimpl Marker for Entr
 printf '#[test]\nfn canary_check() {\n    fastrand::seed(7);\n    let r: fastrand::Rng = { Default::default() };\n    let _ = r.u64(..);\n}\n' > "$CAN/rnd-ok/tests/canary_fast_wrapped_default.rs"
 # Codex P2 on #102: a local type's own from_entropy is no RNG constructor
 printf 'struct Fixed;\nimpl Fixed {\n    fn from_entropy() -> u64 {\n        42\n    }\n}\n#[test]\nfn canary_check() {\n    assert_eq!(Fixed::from_entropy(), 42);\n}\n' > "$CAN/rnd-ok/tests/canary_local_from_entropy.rs"
+printf 'use fastrand::*;\nuse std::collections::HashMap;\nfn widen(x: u32) -> u64 {\n    x as u64\n}\n#[test]\nfn canary_check() {\n    let mut g = Rng::with_seed(7);\n    let n = g.u32(..);\n    let m: u64 = n as u64;\n    let mut seen: HashMap<String, u64> = HashMap::new();\n    seen.insert(String::new(), m);\n    let arr: [u64; 2] = [widen(n), m];\n    let r: &u64 = &arr[0];\n    let v: Vec<u64> = vec![*r];\n    assert_eq!(v.len() + seen.len(), 2);\n}\n' > "$CAN/rnd-ok/tests/canary_fast_glob_prim_types.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -4600,7 +4637,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..300} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 A6 C{301..306} CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..300} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 A6 C{301..307} CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..300} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 A6 C{301..306} T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..300} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 A6 C{301..307} T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
