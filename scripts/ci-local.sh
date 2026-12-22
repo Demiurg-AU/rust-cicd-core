@@ -2376,7 +2376,11 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                                     or re.search(r'\b' + nm + r'\s*:', t[max(0, a - 300):a])
                                     or re.search(r'\|[^|]*\b' + nm + r'\b[^|]*\|', t[a:at])):
                 return False
-            return not any(a < ba < at < bb for ba, bb in blocks) and re.search(r'[;{}]\s*$', t[:at]) is not None
+            # a seed in an inner block counts when that block also holds the draw, after it (`for _ in 0..2 {
+            # fastrand::seed(7); fastrand::u64(..); }`) (Codex P2 on #102); one in a sibling block does not
+            inner = max(((ba, bb) for ba, bb in blocks if a <= ba < at < bb), default=None)
+            return inner is not None and inner[0] < m.start() < inner[1] \
+                and re.search(r'[;{}]\s*$', t[:at]) is not None
         # the draw must run on the seeding thread: one inside a closure (`thread::spawn(|| fastrand::u64(..))`) may run
         # anywhere, so it keeps no exemption (Codex P2 on #102)
         # so may an async block's, moved to a runtime's worker (`tokio::spawn(async { fastrand::u64(..) })`)
@@ -2534,7 +2538,17 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
                     or tc and not field_init(t, max(0, m.start() - 120) + tc.start())
                     or re.search(r'\btype\s+\w+\s*(?:<[^<>]*>)?\s*=\s*&?\s*(?:(?:::\s*)?\w+\s*::\s*)*$',
                                  t[max(0, m.start() - 160):m.start()])
-                    or top >= 0 and t[top] == '(' and re.search(r'(?:<|->)\s*&?\s*$', t[max(0, top - 20):top])):
+                    or top >= 0 and t[top] == '(' and re.search(r'(?:<|->)\s*&?\s*$', t[max(0, top - 20):top])
+                    # a direct return type (`-> OsRng`), a tuple type after an annotation (`_: (OsRng,)`), a tuple
+                    # struct's or variant's field (`struct Holder(OsRng);`) (Codex P2 on #102)
+                    or re.search(r'->\s*&?\s*(?:mut\s+)?(?:(?:::\s*)?\w+\s*::\s*)*$', t[max(0, m.start() - 120):m.start()])
+                    or top >= 0 and t[top] == '(' and (
+                        re.search(r'(?<!:):\s*&?\s*$', t[max(0, top - 20):top])
+                        and not field_init(t, t.rindex(':', 0, top))
+                        or re.search(r'\bstruct\s+\w+\s*(?:<[^<>]*>)?\s*$', t[max(0, top - 200):top])
+                        or re.search(r'[{,]\s*\w+\s*$', t[max(0, top - 80):top]) and enclosing(t, top) >= 0
+                        and t[enclosing(t, top)] == '{' and re.search(
+                            r'\benum\s+\w+[^;{}]*$', t[max(0, enclosing(t, top) - 300):enclosing(t, top)]))):
                 continue
             # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use;
             # after a `.` it is a method or field of some value (`Fixed.thread_rng()`), not the free function
@@ -3237,6 +3251,12 @@ run C286 canary-unseeded-random-osrng-struct-literal fail 'tests/canary_osrng_li
 # C287 (Codex P2 on #102): a type-directed fastrand default with no seed, and OsRng in a value tuple, still draw
 mk rnd-dflttuple; mkdir -p "$CAN/rnd-dflttuple/tests"; printf '#[test]\nfn canary_check() {\n    let mut r: fastrand::Rng = Default::default();\n    let _ = r.u64(..);\n    let t = (1u8, rand::rngs::OsRng);\n    drop(t);\n}\n' > "$CAN/rnd-dflttuple/tests/canary_default_tuple.rs"
 run C287 canary-unseeded-random-default-and-tuple fail 'tests/canary_default_tuple.rs:5: ' "$CAN/rnd-dflttuple" seeded_rng_gate "$CAN/rnd-dflttuple"
+# C288 (Codex P2 on #102): a tuple struct built with OsRng is a value, beside its declaration
+mk rnd-tuplestruct; mkdir -p "$CAN/rnd-tuplestruct/tests"; printf 'use rand::rngs::OsRng;\nstruct Holder(OsRng);\n#[test]\nfn canary_check() {\n    let mut h = Holder(OsRng);\n    let _ = rand::RngCore::next_u64(&mut h.0);\n}\n' > "$CAN/rnd-tuplestruct/tests/canary_tuple_struct.rs"
+run C288 canary-unseeded-random-tuple-struct fail 'tests/canary_tuple_struct.rs:5: ' "$CAN/rnd-tuplestruct" seeded_rng_gate "$CAN/rnd-tuplestruct"
+# C289 (Codex P2 on #102): a seed in a sibling block does not seed a later draw outside it
+mk rnd-siblingseed; mkdir -p "$CAN/rnd-siblingseed/tests"; printf '#[test]\nfn canary_check() {\n    for _ in 0..1 {\n        fastrand::seed(7);\n    }\n    let _ = fastrand::u64(..);\n}\n' > "$CAN/rnd-siblingseed/tests/canary_sibling_seed.rs"
+run C289 canary-unseeded-random-sibling-block-seed fail 'tests/canary_sibling_seed.rs:6: ' "$CAN/rnd-siblingseed" seeded_rng_gate "$CAN/rnd-siblingseed"
 # M2: what S1j must NOT flag - comments (block and nested), string and raw-string literals, a seeded fastrand
 # generator, and library code under cfg(not(test)): a scanner that matches text, not code, fails here
 mk rnd-ok; printf '\n#[cfg(not(test))]\npub fn canary_lib_jitter() -> u8 {\n    rand::random()\n}\nmod canary_prod {\n    #[allow(unused_imports)]\n    use rand::rng as canary_gen;\n}\n#[cfg(test)]\nmod canary_scoped {\n    fn canary_gen() -> u64 {\n        42\n    }\n    #[test]\n    fn uses_own_fn() {\n        assert_eq!(canary_gen(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_old {\n    // include!(\"../canary_old.inc\");\n    /* #[path = \"../canary_old.inc\"] mod old; */\n}\n#[cfg(test)]\nmod canary_ok {\n    /* rand::random() is not used here /* nested thread_rng() */ */\n    #[test]\n    fn seeded() {\n        let s = "rand::random()";\n        let r = r#"thread_rng() "q""#;\n        let mut g = fastrand::Rng::with_seed(7);\n        let mut sr = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n        let _ = (s, r, g.u8(..), sr.random::<u64>());\n    }\n}\n\n#[cfg(test)]\n#[path = \"canary_chosen.rs\"]\nmod canary_over;\ninclude!(\"../canary_nested.inc\");\nfn canary_pick() -> u64 {\n    42\n}\n#[test]\nfn canary_local_pick() {\n    assert_eq!(canary_pick(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(dead_code)]\nfn canary_prod_inc() {\n    include!(\"../canary_fninc.inc\");\n}\nfn canary_fidraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_include() {\n    assert_eq!(canary_fidraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(unused_imports)]\nuse rand::random as canary_fidraw;\n' > "$CAN/rnd-ok/canary_fninc.inc"; printf '\n#[test]\nfn canary_cstr() {\n    let text = cr#\"\" rand::random() \"\"#;\n    assert!(!text.is_empty());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[cfg(test)]\nmod canary_errty {\n    use getrandom::Error;\n    #[allow(dead_code)]\n    fn ignore(_: Error) {}\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_shadow;\n#[cfg(test)]\nfn canary_err() -> Result<u64, getrandom::Error> {\n    Ok(42)\n}\n#[test]\nfn canary_shadowed() {\n    let canary_shadow = || 42u64;\n    assert_eq!(canary_shadow(), canary_err().unwrap());\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_fsdraw;\n#[cfg(test)]\nmod canary_unit3 {\n    #[allow(dead_code)]\n    fn helper() {\n        #[allow(unused_imports)]\n        use super::canary_fsdraw as canary_fsample;\n    }\n    fn canary_fsample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_fsample(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_ndraw;\n#[cfg(test)]\nmod canary_unit2 {\n    fn canary_ndraw() -> u64 {\n        42\n    }\n    mod nested {\n        #[test]\n        fn canary_check() {\n            let mut rng = <rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(7);\n            let _ = rand::Rng::random::<u64>(&mut rng);\n            assert_eq!(super::canary_ndraw(), 42);\n        }\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_cdraw;\n#[cfg(test)]\nmod canary_child {\n    fn canary_cdraw() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_own() {\n        let mut r: fastrand::Rng = fastrand::Rng::with_seed(7);\n        assert_eq!(canary_cdraw() + u64::from(r.u8(..)) / 256, 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '\npub fn canary_prod3() -> u64 {\n    use rand::random as canary_fdraw;\n    canary_fdraw()\n}\nfn canary_fdraw() -> u64 {\n    42\n}\n#[test]\nfn canary_fn_local() {\n    assert_eq!(canary_fdraw(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'mod canary_prod2 {\n    #[allow(unused_imports)]\n    use rand::random as canary_pick;\n}\n' > "$CAN/rnd-ok/canary_nested.inc"; printf '\n#[allow(unused_imports)]\nuse rand::random as canary_root_draw;\n#[cfg(test)]\nmod canary_sib;\n' >> "$CAN/rnd-ok/src/lib.rs"; printf '#[allow(dead_code)]\nfn canary_first() {\n    #[allow(unused_imports)]\n    use super::canary_root_draw as canary_osample;\n}\nfn canary_osample() -> u64 {\n    42\n}\n#[test]\nfn canary_ocheck() {\n    assert_eq!(canary_osample(), 42);\n}\nmod a {\n    #[allow(unused_imports)]\n    use super::super::canary_root_draw as canary_sample;\n}\nmod b {\n    fn canary_sample() -> u64 {\n        42\n    }\n    #[test]\n    fn canary_check() {\n        assert_eq!(canary_sample(), 42);\n    }\n}\nuse super::canary_root_draw;\n' > "$CAN/rnd-ok/src/canary_sib.rs"; printf '#[test]\nfn canary_unused() {\n    let _: u64 = rand::random();\n}\n' > "$CAN/rnd-ok/canary_old.inc"; printf 'pub fn draw() -> u64 {\n    rand::random()\n}\n' > "$CAN/rnd-ok/src/canary_over.rs"; printf '#[test]\nfn canary_chosen() {\n    assert_eq!(1 + 1, 2);\n}\n' > "$CAN/rnd-ok/src/canary_chosen.rs"
@@ -3345,6 +3365,9 @@ printf 'use fastrand::Rng as Generator;\n#[test]\nfn canary_check() {\n    fastr
 # Codex P2 on #102: a seeded type-directed fastrand default; OsRng only as a type in an alias or a tuple type
 printf 'use fastrand::Rng;\n#[test]\nfn canary_check() {\n    fastrand::seed(7);\n    let mut a: fastrand::Rng = Default::default();\n    let mut b: Rng = Default::default();\n    let _ = (a.u64(..), b.u64(..));\n}\n' > "$CAN/rnd-ok/tests/canary_fast_default_typed.rs"
 printf 'use rand::rngs::OsRng;\ntype Entropy = rand::rngs::OsRng;\nfn _f(_: Entropy) {}\n#[test]\nfn canary_check() {\n    let _ = std::mem::size_of::<(OsRng,)>();\n    let _ = std::mem::size_of::<(u8, rand::rngs::OsRng)>();\n}\n' > "$CAN/rnd-ok/tests/canary_osrng_alias_tuple.rs"
+# Codex P2 on #102: seed and draw in the same loop body; OsRng as a tuple-struct, variant, tuple-type and return type
+printf '#[test]\nfn canary_check() {\n    for _ in 0..2 {\n        fastrand::seed(7);\n        let _ = fastrand::u64(..);\n    }\n}\n' > "$CAN/rnd-ok/tests/canary_fast_seed_loop.rs"
+printf 'use rand::rngs::OsRng;\nstruct Holder(OsRng);\nenum Source {\n    Os(OsRng),\n}\nfn _take(_: (OsRng,)) {}\nfn _make() -> OsRng {\n    unimplemented!()\n}\n#[test]\nfn canary_check() {\n    let _ = (std::mem::size_of::<Holder>(), std::mem::size_of::<Source>());\n}\n' > "$CAN/rnd-ok/tests/canary_osrng_tuple_types.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
@@ -4456,7 +4479,7 @@ echo "build_dir=$WORK (outside repo, temporary)" | tee -a "$EV/summary.txt"
 # that cannot read results.tsv leaves no report, and then the seal below fails (fail closed)
 "$PY" "$SD/rcc-report.py" "$EV" || echo "REPORT not written (evidence unreadable): the seal will fail" >&2
 if [ "$LMODE" = skip ]; then
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..287} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..289} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 CL29 CL30 CL32 LSKIP T2 T3 T1
 else
-  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..287} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
+  seal_evidence "$EV" S0a S0b S0s S0f S1a S1b S1e S1f S1g S1i S1c S1d S1h S1j S2a S2b S2c S2d C{1..289} R1 E1 E2 E3 E4 E5 E6 E7 E8 E9 E10 E11 E12 E13 M1 M2 A1 A2 A3 A4 A5 T2 T3 T1 CL{29..32} L00 L0 L0b L1 L2 L3 L4 X1 X2 CL{1..28} CL{33..39}
 fi
