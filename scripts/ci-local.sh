@@ -1524,7 +1524,7 @@ def arm_pattern(t, lo, m):
         return False
     return not re.search(r'\bif\b', t[k + 1:m.start()])  # a guard's `if ..` is an expression (Codex P2 on #102)
 
-def mod_shadowed(t, blocks, m, head):
+def mod_shadowed(t, blocks, m, head, rng=frozenset()):
     """a `mod head { .. }` (not under a #[cfg(..)] other than cfg(test)) declared directly in a block that encloses m,
     and not itself holding m"""
     for fm in re.finditer(r'\bmod\s+' + re.escape(head) + r'\s*\{', t):
@@ -1535,6 +1535,22 @@ def mod_shadowed(t, blocks, m, head):
         if not a < m.start() < b:
             continue
         am = re.search(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?$', t[max(0, fm.start() - 400):fm.start()])
+        if am and any(not re.fullmatch(r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]', x.strip())
+                      for x in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
+            continue
+        return True
+    # a scoped `use crate::fixed as entropy;` (or `use crate::entropy;`) rebinds the leading segment as well, unless it
+    # names an RNG crate itself (Codex P2 on #102)
+    for at, st in use_stmts(t):
+        # rng: names known to be RNG bindings, so `use super::source as entropy;` re-imports and does not shadow
+        if not any(bound == head and src.split('::')[0] not in ('rand', 'fastrand', 'getrandom', head)
+                   and src.split('::')[-1] not in rng for src, bound in use_items(re.sub(r'\br#(?=\w)', '', st))):
+            continue
+        holder = [(a, b) for a, b in blocks if a < at < b]
+        a, b = max(holder) if holder else (-1, len(t))
+        if not (a < m.start() < b and at < m.start()):
+            continue
+        am = re.search(r'((?:#\[[^\]]*\]\s*)*)(?:pub(?:\s*\([^)]*\))?\s+)?$', t[max(0, at - 400):at])
         if am and any(not re.fullmatch(r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]', x.strip())
                       for x in re.findall(r'#\[\s*cfg(?:_attr)?\s*\([^\]]*\]', am.group(1))):
             continue
@@ -1771,6 +1787,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
     if xprelude:
         imports.append((0, len(t), set(xprelude)))
         prelude_k = len(imports)
+    rng_heads = {re.match(r'\w*', n).group(0) for _, _, names in imports + [x[:3] for x in supq] for n in names} - {''}
     pats = [(UNSEEDED, 0, len(t))] + [(name_pattern(names), a, b) for a, b, names in imports] \
         + [(re.compile(r'(?<![\w:])' + r'super\s*::\s*' * depth + name_pattern(names).pattern[len(r'(?<![\w.:])'):]), a, b)
            for a, b, names, depth in supq]
@@ -1805,7 +1822,7 @@ def scan(path, whole, inherited=frozenset(), parent=frozenset(), ancestors=(), x
             # (Codex P2 on #102); `::rand::..` names the extern crate and is not shadowed
             if hm and (0 < k <= len(imports) or k == 0 and hm.group(1) in ('rand', 'getrandom', 'fastrand')
                        and not re.search(r'::\s*$', t[max(0, m.start() - 16):m.start()])) \
-                    and mod_shadowed(t, blocks, m, hm.group(1)):
+                    and mod_shadowed(t, blocks, m, hm.group(1), rng_heads):
                 continue
             # a bare name before a single `:` is a binding or field label (`fn f(thread_rng: fn() -> u64)`), not a use;
             # after a `.` it is a method or field of some value (`Fixed.thread_rng()`), not the free function
@@ -2325,6 +2342,8 @@ printf '\n#[cfg(test)]\nmod canary_arm_turbofish {\n    #[allow(unused_imports)]
 printf '\n#[cfg(test)]\nmod canary_group_mixed {\n    #[allow(unused_imports)]\n    use {rand::{self as entropy, SeedableRng}, std::mem::size_of};\n    #[test]\n    fn canary_seeded_through_group_alias() {\n        let _ = entropy::rngs::StdRng::seed_from_u64(7);\n    }\n}\n#[cfg(test)]\nmod canary_local_mod {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_mod_shadows_alias() {\n        mod entropy {\n            pub fn random() -> u64 {\n                42\n            }\n        }\n        assert_eq!(entropy::random(), 42);\n    }\n}\n#[cfg(test)]\nmod canary_include_shadow {\n    #[allow(unused_imports)]\n    use rand::random as draw;\n    #[test]\n    fn canary_local_reaches_include() {\n        let draw = || 42u64;\n        assert_eq!(include!("canary_expression.inc"), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"; printf 'draw()\n' > "$CAN/rnd-ok/src/canary_expression.inc"
 # Codex P2 on #102: a local `mod rand` inside the test shadows the crate behind `rand::random()`
 printf '\n#[test]\nfn canary_local_rand_mod() {\n    mod rand {\n        pub fn random() -> u64 {\n            42\n        }\n    }\n    assert_eq!(rand::random(), 42);\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
+# Codex P2 on #102: a scoped `use crate::fixed as entropy;` shadows an outer `use rand as entropy;`
+printf '\npub mod canary_fixed {\n    pub fn random() -> u64 {\n        42\n    }\n}\n#[cfg(test)]\nmod canary_use_shadow {\n    #[allow(unused_imports)]\n    use rand as entropy;\n    #[test]\n    fn canary_check() {\n        use crate::canary_fixed as entropy;\n        assert_eq!(entropy::random(), 42);\n    }\n}\n' >> "$CAN/rnd-ok/src/lib.rs"
 run M2 seeded-rng-gate-no-false-positives pass - "$CAN/rnd-ok" seeded_rng_gate "$CAN/rnd-ok"
 # C37: cfg(test) fork - the tests see one body, the shipped crate the other
 fork_canary fork-test '    #[cfg(test)]
