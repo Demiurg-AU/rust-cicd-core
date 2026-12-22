@@ -4,7 +4,7 @@ Notable changes per release. Each release's verification is in [docs/ROADMAP.md]
 
 ## Unreleased
 
-## v0.3.3 — 2026-12-22
+## v0.3.3 — 2026-12-22 (`1d2acdd`)
 
 - Version 0.3.3 in `Cargo.toml` (the release gate C111 requires the tag to match).
 - S1j: tests may not draw unseeded randomness (`thread_rng`, `rand::random`, `from_entropy`, `OsRng`,
