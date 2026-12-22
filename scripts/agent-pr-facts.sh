@@ -23,6 +23,10 @@ gh api --paginate "repos/$R/issues/$N/comments" --jq '.[] | select(.user.login =
   . as $c | .body | (capture("codex-review-state:v1 (?<j>\\{.*\\})")? // empty) | .j | (try fromjson catch empty) |
   [.code_review.commit_sha, .code_review.status, (.code_review.has_unresolved_findings | tostring),
    $c.user.login, $c.user.type] | @tsv' > "$O/codex.tsv"
+# clean receipts of the exact Codex integration (state null fallback): the commit prefix each one names
+gh api --paginate "repos/$R/issues/$N/comments" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]" and .user.type == "Bot") |
+  select(.body | contains("codex-review-receipt:v1") and contains("find any major issues")) | . as $c | .body |
+  (capture("Reviewed commit:\\*\\*\\s*`(?<s>[0-9a-f]{7,40})`")? // empty) | [.s, $c.user.login, $c.user.type] | @tsv' > "$O/codex_receipts.tsv"
 gh api "repos/$R" --jq '.owner.login' > "$O/owners.txt"
 # K1: live identity of what an approval must name, and every comment carrying an approval text (any author: only the
 # signature decides). CR is stripped; nothing here is trusted - agent-pr-policy.sh rebuilds the signed text itself.
@@ -35,8 +39,10 @@ gh api --paginate "repos/$R/issues/$N/comments" --jq '.[] | select(.body | conta
   while read -r id; do gh api "repos/$R/issues/comments/$id" --jq '.body' | tr -d '\r' > "$O/approvals/$id.txt"; done
 # Codex fallback (#96): every review and review comment the Codex integration left, by commit; any one on the head
 # refuses the owner fallback (the fallback replaces a review that never ran, never one that found something)
+# a review comment counts on the commit it was LEFT on (original_commit_id): GitHub moves commit_id of an older comment
+# onto every later head whose diff still holds its line
 { gh api --paginate "repos/$R/pulls/$N/reviews" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") |
     [.commit_id, .user.login, .user.type, "review"] | @tsv'
   gh api --paginate "repos/$R/pulls/$N/comments" --jq '.[] | select(.user.login == "chatgpt-codex-connector[bot]") |
-    [.commit_id, .user.login, .user.type, "comment"] | @tsv'
+    [.original_commit_id, .user.login, .user.type, "comment"] | @tsv'
 } > "$O/codex_reviews.tsv"
