@@ -1,6 +1,6 @@
 # rust-cicd-core
 
-Strict checks for a Rust crate, run on your machine from one command. 110 planted-bug tests ("canaries") check that
+Strict checks for a Rust crate, run on your machine from one command. 307 planted-bug tests ("canaries") check that
 the checks themselves still catch what they are meant to catch: a check that has stopped catching anything fails too.
 The result is a per-check report.
 
